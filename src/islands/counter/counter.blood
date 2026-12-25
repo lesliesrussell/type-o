@@ -1,0 +1,10 @@
+namespace counter
+
+@export("counter_update")
+pub fn update(count: u32, increment: u32) -> u32 {
+    if increment > std.u32.MAX - count {
+        std.u32.MAX
+    } else {
+        count + increment
+    }
+}

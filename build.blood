@@ -1,0 +1,146 @@
+namespace type_o
+
+struct BuildError {
+    path: str,
+    message: str,
+}
+
+const TEMPLATE_SUFFIX: str = ".typo"
+const MARKER: str = ".type-o"
+const MARKER_CONTENT: str = "type-o build output\n"
+const PREVIOUS_MARKER: str = ".typo-o"
+const PREVIOUS_MARKER_CONTENT: str = "typo-o build output\n"
+
+fn has_output_marker(directory: str, name: str, expected: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let marker = std.path.join(directory, name)
+    std.sys.Fs.exists(marker)? &&
+        std.sys.Fs.stat(marker)?.kind == std.sys.FileKind.File &&
+        std.sys.Fs.read_text(marker)? == expected
+}
+
+fn output_path(relative: str) -> str {
+    let suffix = if relative.ends_with(MARKDOWN_SUFFIX) { MARKDOWN_SUFFIX } else { TEMPLATE_SUFFIX }
+    let stem = relative[0..relative.len() - suffix.len()]
+    if stem == "index" || stem.ends_with("/index") {
+        return "$stem.html"
+    }
+    if stem == "404" {
+        return "404.html"
+    }
+    "$stem/index.html"
+}
+
+fn write_output(source: str, destination: str, html: str) needs { std.sys.Fs } fails { BuildError, std.sys.IoError } {
+    if std.sys.Fs.exists(destination)? {
+        fail BuildError { path: source.clone(), message: "Multiple inputs produce $destination" }
+    }
+    std.sys.Fs.make_dir_all(std.path.parent(destination) ?? ".")?
+    std.sys.write_text(destination, html)?
+}
+
+fn build_pages(pages: str, relative: str, output: str, layout: str) -> u64 needs { std.sys.Fs } fails { BuildError, std.sys.IoError, std.Malformed } {
+    let count: u64 = 0
+    let directory = std.path.join(pages, relative)
+    for entry in std.sys.Fs.list(directory)? {
+        let child = std.path.join(relative, entry.name)
+        if entry.kind is .Dir {
+            count = count + build_pages(pages, child, output, layout)?
+        } else if entry.kind is .File && (entry.name.ends_with(TEMPLATE_SUFFIX) || entry.name.ends_with(MARKDOWN_SUFFIX)) {
+            if (entry.name == TEMPLATE_SUFFIX || entry.name == MARKDOWN_SUFFIX) || entry.name.contains("[") || entry.name.contains("]") {
+                fail BuildError { path: std.path.join(pages, child), message: "Expected a named static route" }
+            }
+            let source = std.path.join(pages, child)
+            let destination = std.path.join(output, output_path(child))
+            if entry.name.ends_with(MARKDOWN_SUFFIX) {
+                let _ = write_markdown(source, destination, layout)?
+            } else {
+                let html = render(std.sys.Fs.read_text(source)?, source)?
+                write_output(source, destination, html)?
+            }
+            count = count + 1
+        }
+    }
+    count
+}
+
+fn copy_public(source: str, destination: str) needs { std.sys.Fs } fails { BuildError, std.sys.IoError } {
+    std.sys.Fs.make_dir_all(destination)?
+    for entry in std.sys.Fs.list(source)? {
+        let input = std.path.join(source, entry.name)
+        let output = std.path.join(destination, entry.name)
+        if entry.name == ".type-o-actions" || entry.name == "_assets" {
+            fail BuildError { path: input.clone(), message: "Reserved output directory" }
+        }
+        if entry.kind is .Dir {
+            copy_public(input, output)?
+        } else if entry.kind is .File {
+            if std.sys.Fs.exists(output)? {
+                fail BuildError { path: input.clone(), message: "Multiple inputs produce $output" }
+            }
+            std.sys.Fs.write(output, std.sys.Fs.read(input)?)?
+        }
+    }
+}
+
+fn build(site: str) -> u64 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { BuildError, std.sys.IoError, std.Malformed } {
+    let dist = std.path.join(site, "dist")
+    let stage = std.path.join(site, ".type-o-build")
+    // An exclusive directory keeps concurrent builds from sharing staging files.
+    std.sys.Fs.create_dir_mode(stage, 448u32)?
+    let preserve_stage = false
+    defer {
+        if !preserve_stage {
+            try { std.sys.Fs.remove_tree(stage)? } catch {
+                std.sys.IoError { .. } => std.sys.Stdio.eprintln("Could not clean up $stage")
+            }
+        }
+    }
+
+    let output = std.path.join(stage, "output")
+    std.sys.Fs.make_dir_all(output)?
+    std.sys.write_text(std.path.join(output, MARKER), MARKER_CONTENT)?
+    let public_dir = std.path.join(site, "public")
+    if std.sys.Fs.exists(public_dir)? {
+        copy_public(public_dir, output)?
+    }
+    let assets = build_assets(site, output)?
+    let pages = std.path.join(site, "src/pages")
+    let layout = std.path.join(site, "src/layouts/Content.typo")
+    let count = if std.sys.Fs.exists(pages)? { build_pages(pages, "", output, layout)? } else { 0 }
+    count = count + build_collections(site, output, layout)?
+    if count == 0 {
+        fail BuildError { path: pages.clone(), message: "No pages or collection entries found" }
+    }
+
+    rewrite_asset_tokens(output, assets)?
+    build_islands(std.path.join(site, "src/islands"), output)?
+    build_actions(std.path.join(site, "src/actions"), output)?
+
+    if !std.sys.Fs.exists(dist)? {
+        std.sys.Fs.rename(output, dist)?
+        return count
+    }
+    if std.sys.Fs.stat(dist)?.kind != std.sys.FileKind.Dir ||
+        !(has_output_marker(dist, MARKER, MARKER_CONTENT)? ||
+            has_output_marker(dist, PREVIOUS_MARKER, PREVIOUS_MARKER_CONTENT)?) {
+        fail BuildError { path: dist.clone(), message: "Choose a site directory with an available dist path" }
+    }
+    let previous = std.path.join(stage, "previous")
+    std.sys.Fs.rename(dist, previous)?
+    try { std.sys.Fs.rename(output, dist)? } catch {
+        error => {
+            preserve_stage = true
+            std.sys.Fs.rename(previous, dist)?
+            preserve_stage = false
+            fail error
+        }
+    }
+    count
+}
+
+test "maps static page paths to HTML" {
+    assert output_path("index.typo") == "index.html"
+    assert output_path("guide/index.typo") == "guide/index.html"
+    assert output_path("guide/install.typo") == "guide/install/index.html"
+    assert output_path("404.typo") == "404.html"
+}

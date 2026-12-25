@@ -1,0 +1,8 @@
+---
+layout "../layouts/Site.typo"
+import BuildNote from "../components/BuildNote.typo"
+const title = "type-o"
+---
+<h1>{title}</h1>
+<BuildNote />
+<a href="/guide/">Read the guide</a>

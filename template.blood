@@ -1,0 +1,370 @@
+namespace type_o
+
+fn escape_html(value: str) -> str {
+    value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        .replace("\"", "&quot;").replace("'", "&#39;")
+}
+
+struct LayoutContent {
+    slots: Map<str, str>,
+    bindings: Map<str, str>,
+    layout: bool = false,
+    entries: Option<Vec<CollectionEntry>> = .None,
+}
+
+const SLOT: str = "<slot />"
+
+fn render(input: str, path: str, depth: u64 = 0, content: Option<LayoutContent> = .None) -> str needs { std.sys.Fs } fails { BuildError, std.sys.IoError, std.Malformed } {
+    if depth >= 32 {
+        fail BuildError { path: path.clone(), message: "Component nesting exceeds 32 levels" }
+    }
+    let source = input.replace("\r\n", "\n")
+    let has_frontmatter = source.starts_with("---\n")
+    let end = if has_frontmatter { source.find_from("\n---\n", 3) ?? source.len() } else { 0 }
+    if has_frontmatter && end == source.len() {
+        fail BuildError { path: path.clone(), message: "Expected closing frontmatter delimiter" }
+    }
+    let bindings = if content is .Some(inner) { inner.bindings.clone() } else { Map.new<str, str>() }
+    let lists = Map.new<str, Vec<str>>()
+    let components = Map.new<str, str>()
+    let layout: Option<str> = .None
+    if end > 4 {
+        for line in source[4..end].lines() {
+            let declaration = line.trim()
+            if declaration.is_empty() { continue }
+            if declaration.starts_with("layout ") {
+                if layout.is_some() {
+                    fail BuildError { path: path.clone(), message: "Only one layout may be declared per template" }
+                }
+                let relative = read_literal(declaration[7..declaration.len()].trim(), path, "layout")?
+                layout = .Some(resolve_template(path, relative)?)
+                continue
+            }
+            if declaration.starts_with("import ") {
+                let separator = declaration.find(" from ") ?? declaration.len()
+                if separator <= 7 || separator == declaration.len() {
+                    fail BuildError { path: path.clone(), message: "Expected a default component import" }
+                }
+                let name = declaration[7..separator].trim()
+                let literal = declaration[separator + 6..declaration.len()].trim()
+                let relative = read_literal(literal, path, name)?
+                if name.is_empty() || name == "slot" || components.contains(name) {
+                    fail BuildError { path: path.clone(), message: "Invalid or duplicate component name $name" }
+                }
+                let component = resolve_template(path, relative)?
+                components.insert(name.clone(), move component)
+                continue
+            }
+            let equals = declaration.find("=") ?? declaration.len()
+            if !declaration.starts_with("const ") || equals <= 6 || equals == declaration.len() {
+                fail BuildError { path: path.clone(), message: "Expected a string constant declaration" }
+            }
+            let name = declaration[6..equals].trim()
+            let literal = declaration[equals + 1..declaration.len()].trim()
+            if name.is_empty() || bindings.contains(name) || lists.contains(name) {
+                fail BuildError { path: path.clone(), message: "Invalid or duplicate constant $name" }
+            }
+            if literal.starts_with("[") {
+                let values = try { std.json.decode<Vec<str>>(literal)? } catch {
+                    std.json.Bad { .. } => fail BuildError { path: path.clone(), message: "Expected a string list for $name" }
+                }
+                lists.insert(name.clone(), move values)
+            } else {
+                bindings.insert(name.clone(), escape_html(read_literal(literal, path, name)?))
+            }
+        }
+    }
+
+    let start = if has_frontmatter { end + 5 } else { 0 }
+    let template = source[start..source.len()]
+    let slots = if content is .Some(inner) {
+        if inner.layout && !template.contains(SLOT) {
+            fail BuildError { path: path.clone(), message: "A layout must include <slot />" }
+        }
+        inner.slots.clone()
+    } else {
+        Map.new<str, str>()
+    }
+    let entries: Option<Vec<CollectionEntry>> = if content is .Some(inner) { inner.entries.clone() } else { .None }
+    let scope = RenderScope { entries: move entries, path: path.clone(), depth, bindings: bindings.clone(), lists: move lists, components: move components, slots: move slots }
+    let body = expand(template, scope)?
+    if layout is .Some(file) {
+        let layout_slots = Map.new<str, str>()
+        layout_slots.insert("", move body)
+        return render(std.sys.Fs.read_text(file)?, file, depth + 1, .Some(LayoutContent { slots: move layout_slots, bindings: move bindings, layout: true }))?
+    }
+    body
+}
+
+fn resolve_template(path: str, relative: str) -> str fails { BuildError } {
+    if !(relative.starts_with("./") || relative.starts_with("../")) || !relative.ends_with(TEMPLATE_SUFFIX) {
+        fail BuildError { path: path.clone(), message: "Expected a relative .typo template path" }
+    }
+    std.path.join(std.path.parent(path) ?? ".", relative)
+}
+
+fn read_literal(literal: str, path: str, name: str) -> str fails { BuildError } {
+    try { std.json.decode<str>(literal)? } catch {
+        std.json.Bad { .. } => fail BuildError { path: path.clone(), message: "Expected a double-quoted string for $name" }
+    }
+}
+
+struct RenderScope {
+    path: str,
+    depth: u64,
+    entries: Option<Vec<CollectionEntry>>,
+    bindings: Map<str, str>,
+    lists: Map<str, Vec<str>>,
+    components: Map<str, str>,
+    slots: Map<str, str>,
+}
+
+struct TemplateTag {
+    name: str,
+    attributes: str,
+    end: u64,
+    self_closing: bool,
+}
+
+fn attribute_space(byte: u8) -> bool {
+    byte == 32u8 || byte == 9u8 || byte == 10u8 || byte == 13u8 || byte == 12u8
+}
+
+fn tag_at(source: str, start: u64) -> Option<TemplateTag> {
+    let quote: u8 = 0
+    let cursor = start + 1
+    while cursor < source.len() {
+        let byte = source.byte(cursor)
+        if quote == 0 && (byte == 34u8 || byte == 39u8) {
+            quote = byte
+        } else if byte == quote {
+            quote = 0
+        }
+        if byte == 60u8 && quote == 0 { return .None }
+        if byte == 62u8 && quote == 0 {
+            let body = source[start + 1..cursor].trim()
+            let self_closing = body.ends_with("/")
+            let interior = if self_closing { body[0..body.len() - 1].trim() } else { body.clone() }
+            let split: u64 = 0
+            while split < interior.len() && !attribute_space(interior.byte(split)) { split = split + 1 }
+            return .Some(TemplateTag {
+                name: interior[0..split].clone(),
+                attributes: interior[split..interior.len()].trim(),
+                end: cursor + 1,
+                self_closing,
+            })
+        }
+        cursor = cursor + 1
+    }
+    .None
+}
+
+fn attributes(input: str, scope: RenderScope) -> Map<str, str> fails { BuildError } {
+    let remaining = input.clone()
+    let props = Map.new<str, str>()
+    while !remaining.is_empty() {
+        let equals = remaining.find("=") ?? remaining.len()
+        let key = remaining[0..equals].trim()
+        if equals == remaining.len() || key.is_empty() || key.contains(" ") || props.contains(key) {
+            fail BuildError { path: scope.path.clone(), message: "Expected unique name=\"value\" attributes" }
+        }
+        let value = remaining[equals + 1..remaining.len()].trim()
+        if value.starts_with("\"") {
+            let close = value.find_from("\"", 1) ?? value.len()
+            if close == value.len() {
+                fail BuildError { path: scope.path.clone(), message: "Unclosed attribute $key" }
+            }
+            props.insert(key.clone(), escape_html(value[1..close].clone()))
+            remaining = value[close + 1..value.len()].trim()
+        } else if value.starts_with("{") {
+            let close = value.find("}") ?? value.len()
+            if close == value.len() {
+                fail BuildError { path: scope.path.clone(), message: "Unclosed attribute expression $key" }
+            }
+            let name = value[1..close].trim()
+            props.insert(key.clone(), scope.bindings.lookup(name) ?? "")
+            remaining = value[close + 1..value.len()].trim()
+        } else {
+            fail BuildError { path: scope.path.clone(), message: "Expected a quoted string or a binding for $key" }
+        }
+    }
+    props
+}
+
+// Match balanced elements for the template directives and component children.
+fn closing_tag(source: str, offset: u64, name: str) -> Option<(u64, u64)> {
+    let cursor = offset
+    let depth: u64 = 1
+    let closing = "/$name"
+    while cursor < source.len() {
+        let open = source.find_from("<", cursor) ?? source.len()
+        if open == source.len() { break }
+        cursor = open + 1
+        if tag_at(source, open) is .Some(tag) {
+            cursor = tag.end
+            if tag.name == name && !tag.self_closing { depth = depth + 1 }
+            if tag.name == closing {
+                depth = depth - 1
+                if depth == 0 { return .Some((open, tag.end)) }
+            }
+        }
+    }
+    .None
+}
+
+fn expand(source: str, scope: RenderScope) -> str needs { std.sys.Fs } fails { BuildError, std.sys.IoError, std.Malformed } {
+    if scope.depth >= 32 {
+        fail BuildError { path: scope.path.clone(), message: "Template nesting exceeds 32 levels" }
+    }
+    let html = ""
+    let offset: u64 = 0
+    while offset < source.len() {
+        let expression = source.find_from("{", offset) ?? source.len()
+        let tag_start = source.find_from("<", offset) ?? source.len()
+        let open = std.num.min(expression, tag_start)
+        html.push(source[offset..open])
+        if open == source.len() { break }
+        offset = open + 1
+        if open == expression {
+            let close = source.find_from("}", offset) ?? source.len()
+            if close < source.len() {
+                let name = source[offset..close].trim()
+                if scope.bindings.lookup(name) is .Some(value) {
+                    html.push(value)
+                    offset = close + 1
+                    continue
+                }
+            }
+        } else if tag_at(source, open) is .Some(tag) {
+            let component = scope.components.lookup(tag.name)
+            if tag.name == "slot" && tag.self_closing {
+                let props = attributes(tag.attributes, scope)?
+                html.push(scope.slots.lookup(props.lookup("name") ?? "") ?? "")
+                offset = tag.end
+                continue
+            }
+            if component.is_some() || tag.name == "if" || tag.name == "each" {
+                let props = attributes(tag.attributes, scope)?
+                let (close, end) = if tag.self_closing { (tag.end, tag.end) } else {
+                    let .Some(found) = closing_tag(source, tag.end, tag.name) else {
+                        fail BuildError { path: scope.path.clone(), message: "Missing closing tag for ${tag.name}" }
+                    }
+                    found
+                }
+                let children = source[tag.end..close]
+                offset = end
+                let nested = scope.clone()
+                nested.depth = scope.depth + 1
+                if component is .Some(file) {
+                    let slots = fill_slots(children, nested)?
+                    let content = LayoutContent { slots: move slots, bindings: move props }
+                    html.push(render(std.sys.Fs.read_text(file)?, file, nested.depth, .Some(move content))?)
+                } else if tag.name == "if" {
+                    let key = props.lookup("name") ?? ""
+                    if !(scope.bindings.lookup(key) ?? "").is_empty() {
+                        html.push(expand(children, nested)?)
+                    }
+                } else {
+                    let list = props.lookup("in") ?? ""
+                    let item = props.lookup("as") ?? ""
+                    if item.is_empty() {
+                        fail BuildError { path: scope.path.clone(), message: "Each requires an as attribute" }
+                    }
+                    if list == "entries" && scope.entries.is_some() {
+                        let .Some(entries) = scope.entries else { return html }
+                        for entry in entries {
+                            bind_entry(mut nested.bindings, item, entry)
+                            nested.lists.insert("$item.tags", entry.tags.clone())
+                            html.push(expand(children, nested)?)
+                        }
+                    } else {
+                        let .Some(values) = scope.lists.lookup(list) else {
+                            fail BuildError { path: scope.path.clone(), message: "Unknown list $list" }
+                        }
+                        for value in values {
+                            nested.bindings.insert(item.clone(), escape_html(value))
+                            html.push(expand(children, nested)?)
+                        }
+                    }
+                }
+                continue
+            }
+        }
+        html.push(source[open..open + 1])
+    }
+    html
+}
+
+fn fill_slots(source: str, scope: RenderScope) -> Map<str, str> needs { std.sys.Fs } fails { BuildError, std.sys.IoError, std.Malformed } {
+    let slots = Map.new<str, str>()
+    let main = ""
+    let cursor: u64 = 0
+    while cursor < source.len() {
+        let open = source.find_from("<", cursor) ?? source.len()
+        main.push(source[cursor..open])
+        if open == source.len() { break }
+        cursor = open + 1
+        let .Some(tag) = tag_at(source, open) else {
+            main.push("<")
+            continue
+        }
+        if tag.name != "fill" {
+            if !tag.self_closing && (scope.components.contains(tag.name) || tag.name == "if" || tag.name == "each") {
+                if closing_tag(source, tag.end, tag.name) is .Some((_, end)) {
+                    cursor = end
+                }
+            } else {
+                cursor = tag.end
+            }
+            main.push(source[open..cursor])
+            continue
+        }
+        let props = attributes(tag.attributes, scope)?
+        let name = props.lookup("name") ?? ""
+        let .Some((close, end)) = closing_tag(source, tag.end, "fill") else {
+            fail BuildError { path: scope.path.clone(), message: "Missing closing fill tag" }
+        }
+        if name.is_empty() || slots.contains(name) {
+            fail BuildError { path: scope.path.clone(), message: "Expected a unique slot name" }
+        }
+        slots.insert(name.clone(), expand(source[tag.end..close], scope)?)
+        cursor = end
+    }
+    slots.insert("", expand(main, scope)?)
+    slots
+}
+
+test "renders escaped frontmatter values and preserves CSS braces" {
+    let input = "---\nconst title = \"A & B\"\n---\n<style>p { color: red }</style><p>{ title }</p>"
+    provide { std.sys.MemFs } {
+        assert render(input, "index.typo")? == "<style>p { color: red }</style><p>A &amp; B</p>"
+    }
+}
+
+test "handles empty frontmatter" {
+    provide { std.sys.MemFs } {
+        assert render("---\n---\n<p>Hi</p>", "index.typo")? == "<p>Hi</p>"
+    }
+}
+
+test "renders a page inside a shared layout with escaped metadata" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("/base.typo", "<title>{title}</title><main><slot /></main>")?
+        let page = "---\nlayout \"./base.typo\"\nconst title = \"A & B\"\n---\n<h1>{title}</h1>"
+        assert render(page, "/index.typo")? == "<title>A &amp; B</title><main><h1>A &amp; B</h1></main>"
+    }
+}
+
+
+test "renders component props, named slots, conditional blocks, and lists" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("/Card.typo", r#"<article><h2>{heading}</h2><slot name="lead" /><slot /></article>"#)?
+        let page = r#"---
+import Card from "./Card.typo"
+const title = "A & B"
+const list = ["one", "<two>"]
+---
+<Card heading={title}><fill name="lead"><p>Intro</p></fill><if name="title"><each as="item" in="list"><b>{item}</b></each></if></Card>"#
+        assert render(page, "/index.typo")? == "<article><h2>A &amp; B</h2><p>Intro</p><b>one</b><b>&lt;two&gt;</b></article>"
+    }
+}

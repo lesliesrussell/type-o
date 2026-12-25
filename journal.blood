@@ -1,0 +1,141 @@
+namespace type_o
+
+fn journal_site(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.join(path, "src/content/notes"))?
+    std.sys.Fs.make_dir_all(std.path.join(path, "src/collections"))?
+    std.sys.write_text(std.path.join(path, "src/collections/notes.typo"), JOURNAL_INDEX)?
+    std.sys.write_text(std.path.join(path, "src/components/Panel.typo"), JOURNAL_PANEL)?
+    std.sys.write_text(std.path.join(path, "src/layouts/Content.typo"), JOURNAL_LAYOUT)?
+    std.sys.write_text(std.path.join(path, "src/pages/index.typo"), JOURNAL_HOME)?
+    std.sys.write_text(std.path.join(path, "src/content/notes/tide.md"), JOURNAL_NOTE)?
+    std.sys.write_text(std.path.join(path, "src/content/notes/pines.md"), JOURNAL_PINES)?
+    std.sys.write_text(std.path.join(path, "public/site.css"), JOURNAL_CSS)?
+}
+
+const JOURNAL_LAYOUT: str = r##"<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{title} · Waypoint</title>
+  <link rel="stylesheet" href="/site.css">
+  <if name="feed"><link rel="alternate" type="application/rss+xml" href="{feed}" title="Waypoint field notes"></if>
+</head>
+<body>
+  <header class="wrap masthead">
+    <a href="/" class="brand">Waypoint<span aria-hidden="true">✳</span></a>
+    <nav aria-label="Main"><a href="/notes/">Field notes</a></nav>
+  </header>
+  <main class="wrap"><slot /></main>
+  <footer class="wrap">Waypoint · An outdoor journal</footer>
+</body>
+</html>
+"##
+
+const JOURNAL_HOME: str = r#"---
+layout "../layouts/Content.typo"
+import Panel from "../components/Panel.typo"
+const title = "An outdoor journal"
+const label = "Field notes"
+const destinations = ["Coast", "Forest", "Highlands"]
+---
+<section class="intro">
+  <div>
+    <h1>Take the<br> long way.</h1>
+    <p>Notes on walking, looking closely, and getting a little lost.</p>
+    <a class="button" href="/notes/">Read the journal <span aria-hidden="true">↗</span></a>
+  </div>
+  <div class="contours" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+</section>
+<Panel title={label}>
+  <fill name="summary"><p>Small observations from places worth revisiting.</p></fill>
+  <ul class="regions"><each in="destinations" as="destination"><li>{destination}</li></each></ul>
+</Panel>
+<details><summary>About this journal</summary><p>Waypoint is a starting point for a small collection of stories. New entries in the notes collection appear in the journal index.</p></details>
+"#
+
+const JOURNAL_PANEL: str = r#"<section class="panel">
+  <h2>{title}</h2>
+  <slot name="summary" />
+  <slot />
+</section>
+"#
+
+const JOURNAL_INDEX: str = r#"---
+layout "../layouts/Content.typo"
+---
+<section class="journal-index">
+  <h1>Field notes.</h1>
+  <if name="topic"><p>Topic: {topic}</p></if>
+  <each in="entries" as="entry">
+    <article class="panel">
+      <if name="entry.date"><time datetime="{entry.date}">{entry.date}</time></if>
+      <h2><a href="{entry.url}">{entry.title}</a></h2>
+      <if name="entry.summary"><p>{entry.summary}</p></if>
+      <if name="entry.tags"><ul class="regions"><each in="entry.tags" as="tag"><li><a href="/notes/topic/{tag}/">{tag}</a></li></each></ul></if>
+    </article>
+  </each>
+  <nav aria-label="Journal pages">
+    <if name="previous"><a rel="prev" href="{previous}">Previous</a></if>
+    <if name="next"><a rel="next" href="{next}">Next</a></if>
+  </nav>
+</section>
+"#
+
+const JOURNAL_NOTE: str = r#"---
+{"date":"2026-06-12","summary":"An early walk on the stones at low tide.","tags":["coast"]}
+---
+# At the edge of the tide
+
+Before the light changed, we stopped where the path met the water. The tide was low enough to walk out across the stones.
+
+- Bring a layer for the wind.
+- Look for the line the water leaves behind.
+- Leave enough daylight for the return.
+"#
+
+const JOURNAL_PINES: str = r#"---
+{"date":"2026-06-03","summary":"A quiet stretch of trail under the pines.","tags":["forest"]}
+---
+# Where the pines get quiet
+
+The trail turned away from the road and the wind softened. Under the trees, even an ordinary walk felt worth writing down.
+"#
+
+const JOURNAL_CSS: str = r#"/* Design tokens */
+:root { color-scheme: dark; --night: #11261e; --panel: #1b3529; --chalk: #f3f3df; --leaf: #d3f479; --muted: #c7d3bf; --rule: #60786a; }
+*, *::before, *::after { box-sizing: border-box; }
+body { background: var(--night); color: var(--chalk); margin: 0; font: 1rem/1.65 system-ui, sans-serif; }
+a { color: var(--leaf); text-underline-offset: .25em; }
+.responsive-image { display: block; max-width: 100%; height: auto; }
+:focus-visible { outline: 2px solid var(--leaf); outline-offset: 5px; }
+.wrap { width: min(72rem, calc(100% - clamp(2rem, 9vw, 8rem))); margin-inline: auto; }
+.masthead { display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding-block: 1.15rem; border-bottom: 1px solid var(--rule); }
+.brand { display: flex; align-items: center; gap: .6rem; color: var(--chalk); font-size: 1.3rem; font-weight: 800; text-decoration: none; }
+.brand span { color: var(--leaf); font-size: 1.7rem; }
+main { padding-block: clamp(2.5rem, 7vw, 6.5rem); }
+h1, h2 { font-weight: 800; letter-spacing: -.065em; line-height: .95; margin: 0; }
+h1 { font-size: clamp(2.9rem, 9.8vw, 8rem); max-width: 16ch; }
+h2 { font-size: clamp(2rem, 5vw, 4rem); }
+p, li { max-width: 65ch; color: var(--muted); }
+.intro { display: grid; grid-template-columns: 1.1fr 1fr; gap: 2rem; align-items: center; }
+.intro p { font-size: 1.2rem; max-width: 30ch; }
+.button { display: inline-flex; gap: 1.25rem; background: var(--leaf); color: var(--night); text-decoration: none; font-weight: 800; padding: .8rem 1.1rem; }
+.button:hover { background: var(--chalk); }
+.contours { position: relative; overflow: hidden; min-height: 17rem; aspect-ratio: 1.1; border: 1px solid var(--rule); background: repeating-radial-gradient(ellipse at 35% 47%, #375945 0 2px, #1b3529 3px 16px, #162c23 17px 22px); }
+.contours i { position: absolute; inset: 17% 22%; border: 1px solid var(--leaf); border-radius: 25% 68% 44% 57%; transform: rotate(-26deg); }
+.contours i:nth-child(2) { inset: 24% 31%; }
+.contours i:nth-child(3) { inset: 31% 39%; }
+.contours i:nth-child(4) { inset: 39% 46%; background: var(--leaf); }
+.panel { padding: clamp(1.25rem, 4vw, 3rem); background: var(--panel); margin-block: clamp(2rem, 7vw, 6rem) 1.5rem; }
+.regions { display: flex; flex-wrap: wrap; gap: .5rem; list-style: none; padding: 0; }
+.regions li { padding: .25rem .7rem; border: 1px solid var(--rule); color: var(--chalk); }
+.journal-index .panel { margin-block: 1.5rem; }
+.journal-index time { display: block; margin-block-end: .65rem; color: var(--muted); }
+.journal-index h2 a { color: inherit; }
+details { border-block: 1px solid var(--rule); padding: 1rem 0; }
+summary { cursor: pointer; font-weight: 650; }
+footer { color: var(--muted); border-top: 1px solid var(--rule); padding-block: 1.5rem; }
+pre { overflow: auto; background: var(--panel); padding: 1rem; }
+@media (max-width: 48rem) { .intro { grid-template-columns: 1fr; } .contours { min-height: 12rem; aspect-ratio: 1.6; } }
+"#

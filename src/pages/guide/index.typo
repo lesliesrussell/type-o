@@ -1,0 +1,15 @@
+---
+layout "../../layouts/Site.typo"
+const title = "Guide · type-o"
+---
+<h1>Guide</h1>
+<p>Add a page under <code>src/pages</code> and run <code>blood run -- build</code>.</p>
+<a href="/">Home</a>
+<section aria-labelledby="hello">
+  <h2 id="hello">Try a Blood form</h2>
+  <form action="/_actions/greet" method="post">
+    <label for="name">Your name</label>
+    <input id="name" name="name" maxlength="80" required>
+    <button type="submit">Say hello</button>
+  </form>
+</section>

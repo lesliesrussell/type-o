@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Build static sites with type-o, a Blood-native web framework that ships zero JavaScript.">
+  <title>Build sites in Blood · type-o</title>
+  <link rel="stylesheet" href="./manual.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="mast frame">
+    <a class="brand" href="./"><span class="brand-mark" aria-hidden="true"></span>type-o</a>
+    <nav aria-label="Main">
+      <a href="./start/">get started <span aria-hidden="true">↗</span></a>
+      <a href="./reference/">reference <span aria-hidden="true">↗</span></a>
+      <a href="./deploy/">deploy <span aria-hidden="true">↗</span></a>
+    </nav>
+  </header>
+  <main class="frame" id="main"><section class="intro-block" aria-labelledby="title">
+  <h1 id="title">A <mark>static site generator</mark> written in Blood.</h1>
+  <p>Write pages in <code>.typo</code> or Markdown. Compile Blood to <mark>WebAssembly</mark> or handle HTML forms on a native server.<br>Generated pages ship <mark>zero JavaScript</mark>.</p>
+  <fieldset class="quickstart">
+    <legend class="visually-hidden">Choose a starter</legend>
+    <input type="radio" name="starter" id="mode-fieldnote" checked>
+    <input type="radio" name="starter" id="mode-waypoint">
+    <div class="quick-tabs">
+      <label for="mode-fieldnote">Fieldnote</label>
+      <label for="mode-waypoint">Waypoint</label>
+    </div>
+    <div class="quick-panels">
+      <pre class="fieldnote"><code><span>blood</span> build --release -o type-o
+<span>./type-o</span> new my-site fieldnote
+<span>./type-o</span> dev my-site</code></pre>
+      <pre class="waypoint"><code><span>blood</span> build --release -o type-o
+<span>./type-o</span> new my-journal waypoint
+<span>./type-o</span> dev my-journal</code></pre>
+    </div>
+  </fieldset>
+  <a class="accent-link" href="./start/">installation and first build ↗</a>
+</section>
+<section class="bench" aria-labelledby="bench-title">
+  <div class="bench-lead">
+    <h2 id="bench-title">From source to site</h2>
+    <p>The build turns this template into the preview below.</p>
+    <a href="./reference/">template reference ↗</a>
+  </div>
+  <figure class="surface source">
+    <figcaption><span>source</span><span>index.typo</span></figcaption>
+    <pre><code><span>---</span>
+const title = <b>"Field notes"</b>
+<span>---</span>
+&lt;h2&gt;&#123;title&#125;&lt;/h2&gt;
+&lt;p&gt;A log from the trail.&lt;/p&gt;</code></pre>
+  </figure>
+  <figure class="surface result">
+    <figcaption><span>rendered</span><span>dist/index.html</span></figcaption>
+    <div class="sample-page">
+      <h2>Field notes</h2>
+<p>A log from the trail.</p>
+
+    </div>
+  </figure>
+</section>
+<section class="manual" aria-labelledby="manual">
+  <h2 id="manual">Documentation</h2>
+  <div class="manual-grid">
+    <a class="manual-link" href="./start/">
+  <h3>Get started<span aria-hidden="true">↗</span></h3>
+  <p>Build the CLI, pick a starter, and preview your first page.</p>
+</a>
+
+    <a class="manual-link" href="./reference/">
+  <h3>Reference<span aria-hidden="true">↗</span></h3>
+  <p>Layouts, components, collections, and fingerprinted assets.</p>
+</a>
+
+    <a class="manual-link" href="./deploy/">
+  <h3>Deploy<span aria-hidden="true">↗</span></h3>
+  <p>Static hosting, native form actions, and Wasm packages.</p>
+</a>
+
+  </div>
+</section>
+</main>
+  <footer class="foot frame"><p>built with type-o / <a href="https://blood-lang.org/">Blood ↗</a></p><p>zero JavaScript</p></footer>
+</body>
+</html>

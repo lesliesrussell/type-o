@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Build static sites with type-o, a Blood-native web framework that ships zero JavaScript.">
+  <title>{title} · type-o</title>
+  <link rel="stylesheet" href="{root}manual.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="mast frame">
+    <a class="brand" href="{root}"><span class="brand-mark" aria-hidden="true"></span>type-o</a>
+    <nav aria-label="Main">
+      <a href="{root}start/">get started <span aria-hidden="true">↗</span></a>
+      <a href="{root}reference/">reference <span aria-hidden="true">↗</span></a>
+      <a href="{root}deploy/">deploy <span aria-hidden="true">↗</span></a>
+    </nav>
+  </header>
+  <main class="frame" id="main"><slot /></main>
+  <footer class="foot frame"><p>built with type-o / <a href="https://blood-lang.org/">Blood ↗</a></p><p>zero JavaScript</p></footer>
+</body>
+</html>

@@ -1,0 +1,125 @@
+namespace type_o
+
+@derive(std.Json)
+struct AssetSpec {
+    name: str,
+    file: str,
+    @std.Json(omit_empty) widths: Vec<u64> = [],
+}
+
+@derive(std.Json)
+struct AssetEntry {
+    url: str,
+    srcset: str = "",
+}
+
+fn public_asset_path(path: str) -> bool {
+    if path.is_empty() || path.starts_with("/") || path.contains("\\") || path.contains(":") { return false }
+    for segment in path.split("/") {
+        if segment.is_empty() || segment.starts_with(".") { return false }
+    }
+    true
+}
+
+fn asset_url(name: str, suffix: str, data: [u8]) -> str {
+    let hash = std.enc.hex_32(std.hash.blake3(data))
+    "/_assets/$name.${hash[0..16]}.$suffix"
+}
+
+fn resize_image(input: str, output: str, width: u64) needs { std.sys.Process } fails { BuildError, std.sys.IoError } {
+    let command = if std.os.target() is .MacOs {
+        let resize = std.sys.command("/usr/bin/sips")
+        resize.args = ["--resampleWidth", "$width", "--setProperty", "format", "png", input.clone(), "--out", output.clone()]
+        resize
+    } else {
+        let resize = std.sys.command("magick")
+        resize.args = [input.clone(), "-auto-orient", "-resize", "${width}x", output.clone()]
+        resize
+    }
+    command.timeout_ns = 30000000000
+    let _ = try { std.sys.Process.run(command)? } catch {
+        std.sys.Nonzero { output: result } => fail BuildError { path: input.clone(), message: "Image resize failed\n${result.stderr.trim()}" },
+        _ => ?
+    }
+}
+
+fn build_assets(site: str, output: str) -> Map<str, AssetEntry> needs { std.sys.Fs, std.sys.Process } fails { BuildError, std.sys.IoError, std.Malformed } {
+    let manifest = Map.new<str, AssetEntry>()
+    let config = std.path.join(site, "assets.json")
+    if !std.sys.Fs.exists(config)? { return manifest }
+    let requested = try { std.json.decode<Vec<AssetSpec>>(std.sys.Fs.read_text(config)?)? } catch {
+        std.json.Bad { .. } => fail BuildError { path: config.clone(), message: "Expected an array of assets with name, file, and optional widths" },
+        _ => ?
+    }
+    let directory = std.path.join(output, "_assets")
+    std.sys.Fs.make_dir_all(directory)?
+    for spec in requested {
+        if !is_slug(spec.name) || manifest.contains(spec.name) || !public_asset_path(spec.file) || spec.widths.len() > 8 {
+            fail BuildError { path: config.clone(), message: "Use unique asset slugs, relative public file paths, and at most eight widths" }
+        }
+        let suffix = std.text.ascii_lower_str(std.path.extension(spec.file) ?? "")
+        if !is_slug(suffix) {
+            fail BuildError { path: config.clone(), message: "Asset ${spec.name} needs a file extension" }
+        }
+        let input = std.path.join(output, spec.file)
+        let data = std.sys.Fs.read(input)?
+        let original = asset_url(spec.name, suffix, data)
+        let target = std.path.join(output, original[1..original.len()].clone())
+        std.sys.Fs.write(target, data)?
+        let sizes = spec.widths.clone()
+        sizes.sort()
+        let candidates = Vec.new<str>()
+        let previous: u64 = 0
+        for width in sizes {
+            if width == previous || width == 0 || width > 4096 {
+                fail BuildError { path: config.clone(), message: "Image widths must be distinct integers from 1 through 4096" }
+            }
+            if suffix != "png" && suffix != "jpg" && suffix != "jpeg" && suffix != "webp" {
+                fail BuildError { path: config.clone(), message: "Image variants accept PNG, JPEG, or WebP sources" }
+            }
+            previous = width
+            let pending = std.path.join(directory, ".resize-${spec.name}.png")
+            resize_image(std.sys.Fs.resolve(input)?, std.path.join(std.sys.Fs.resolve(directory)?, ".resize-${spec.name}.png"), width)?
+            let variant = asset_url("${spec.name}-$width", "png", std.sys.Fs.read(pending)?)
+            std.sys.Fs.rename(pending, std.path.join(output, variant[1..variant.len()].clone()))?
+            candidates.push("$variant ${width}w")
+        }
+        manifest.insert(spec.name.clone(), AssetEntry { url: move original, srcset: std.text.join(candidates, ", ") })
+    }
+    let json = std.json.encode(manifest)
+    write_output(config, std.path.join(directory, "manifest.json"), "$json\n")?
+    manifest
+}
+
+fn replace_asset_tokens(html: str, manifest: Map<str, AssetEntry>) -> str {
+    let rendered = html.clone()
+    for name in manifest.keys_view() {
+        if manifest.lookup(name) is .Some(asset) {
+            rendered = rendered.replace("{asset.$name.url}", asset.url).replace("{asset.$name.srcset}", asset.srcset)
+        }
+    }
+    rendered
+}
+
+fn rewrite_asset_tokens(folder: str, manifest: Map<str, AssetEntry>) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    if manifest.len() == 0 { return }
+    for entry in std.sys.Fs.list(folder)? {
+        let path = std.path.join(folder, entry.name)
+        if entry.kind == std.sys.FileKind.Dir && !entry.name.starts_with(".") {
+            rewrite_asset_tokens(path, manifest)?
+        } else if entry.kind == std.sys.FileKind.File && entry.name.ends_with(".html") {
+            let input = std.sys.Fs.read_text(path)?
+            let html = replace_asset_tokens(input, manifest)
+            if html != input { std.sys.write_text(path, html)? }
+        }
+    }
+}
+
+test "generates predictable fingerprinted paths and expands asset tokens" {
+    let url = asset_url("style", "css", "h1{}")
+    assert url == asset_url("style", "css", "h1{}")
+    assert url != asset_url("style", "css", "h2{}")
+    let map = Map.new<str, AssetEntry>()
+    map.insert("style", AssetEntry { url: url.clone() })
+    assert replace_asset_tokens("{asset.style.url}", map) == url
+}

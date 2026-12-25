@@ -1,0 +1,21 @@
+namespace greet
+
+fn escape(value: str) -> str {
+    value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        .replace("\"", "&quot;").replace("'", "&#39;")
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let form = std.sys.Stdio.read_all_bytes(8192)?.to_str()?
+    let name = "traveler"
+    for pair in form.split("&") {
+        if pair.starts_with("name=") {
+            let decoded = ""
+            std.enc.push_percent_decode_form(mut decoded, pair[5..pair.len()])?
+            if !decoded.trim().is_empty() { name = decoded.trim() }
+            break
+        }
+    }
+    let label = escape(name)
+    std.sys.Stdio.write_out("<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Greeting · type-o</title><link rel=\"stylesheet\" href=\"/site.css\"><main><h1>Hello, $label.</h1><p><a href=\"/guide/\">Return to the guide</a></p></main></html>\n")?
+}

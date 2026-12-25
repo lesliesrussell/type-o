@@ -1,0 +1,6 @@
+Package {
+    name: "counter"
+    version: "0.1.0"
+    entry: "counter.update"
+    ffi: Ffi { symbols: ["counter_update"] }
+}

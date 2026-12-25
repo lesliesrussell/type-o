@@ -1,0 +1,202 @@
+namespace type_o
+
+fn new_site(path: str, starter: str = "fieldnote") needs { std.sys.Fs } fails { BuildError, std.sys.IoError } {
+    if path.is_empty() || path.starts_with("-") {
+        fail BuildError { path: path.clone(), message: "Provide a directory for the new site" }
+    }
+    if starter != "fieldnote" && starter != "waypoint" {
+        fail BuildError { path: path.clone(), message: "Choose fieldnote or waypoint" }
+    }
+    // Create exclusively so scaffolding cannot overwrite an existing project.
+    std.sys.Fs.create_dir_mode(path, 493u32)?
+    std.sys.Fs.make_dir_all(std.path.join(path, "src/pages"))?
+    std.sys.Fs.make_dir_all(std.path.join(path, "src/layouts"))?
+    std.sys.Fs.make_dir_all(std.path.join(path, "src/components"))?
+    std.sys.write_text(std.path.join(path, "src/components/ResponsiveImage.typo"), RESPONSIVE_IMAGE)?
+    std.sys.Fs.make_dir_all(std.path.join(path, "public"))?
+    if starter == "waypoint" {
+        journal_site(path)?
+    } else {
+        std.sys.write_text(std.path.join(path, "src/pages/index.typo"), STARTER_HOME)?
+        std.sys.write_text(std.path.join(path, "src/pages/about.typo"), STARTER_ABOUT)?
+        std.sys.write_text(std.path.join(path, "src/layouts/Site.typo"), STARTER_LAYOUT)?
+        std.sys.write_text(std.path.join(path, "public/site.css"), STARTER_CSS)?
+    }
+    std.sys.write_text(std.path.join(path, ".gitignore"), "/dist/\n/.type-o-build/\n.blood/\n")?
+}
+
+const RESPONSIVE_IMAGE: str = r#"<img class="responsive-image" src="{src}" srcset="{srcset}" sizes="{sizes}" width="{width}" height="{height}" alt="{alt}" loading="lazy" decoding="async">
+"#
+
+const STARTER_LAYOUT: str = r##"<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{title}</title>
+  <link rel="stylesheet" href="/site.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="site-header frame">
+    <a class="wordmark" href="/"><span class="wordmark-mark" aria-hidden="true"></span> Fieldnote</a>
+    <nav aria-label="Main navigation">
+      <a href="/#features">Features</a>
+      <a href="/about/">About</a>
+    </nav>
+  </header>
+  <main class="frame" id="main"><slot /></main>
+  <footer class="site-footer frame">
+    <a class="wordmark" href="/">Fieldnote</a>
+    <span>Built with type-o</span>
+  </footer>
+</body>
+</html>
+"##
+
+const STARTER_HOME: str = r#"---
+layout "../layouts/Site.typo"
+const title = "Fieldnote · Make room for your ideas"
+---
+<section class="hero" aria-labelledby="hero-title">
+  <div class="hero-copy">
+    <h1 id="hero-title">Make room for<br> your <em>ideas.</em></h1>
+    <p>A clean starting point for a journal, a portfolio, or any project that deserves a place of its own.</p>
+    <a class="button" href="/about/">Explore the starter <span aria-hidden="true">↗</span></a>
+  </div>
+  <div class="cover" aria-hidden="true">
+    <div class="cover-grid"></div>
+    <div class="cover-orbit orbit-one"></div>
+    <div class="cover-orbit orbit-two"></div>
+    <div class="cover-disc"></div>
+    <div class="cover-type">Aa<span>.</span></div>
+  </div>
+</section>
+<section class="features" id="features" aria-labelledby="features-title">
+  <h2 id="features-title">Make it yours.</h2>
+  <div class="feature-grid">
+    <article>
+      <h3>Give it a voice</h3>
+      <p>Change the type, colors, and spacing in one stylesheet. The design tokens are grouped at the top.</p>
+    </article>
+    <article>
+      <h3>Build a collection</h3>
+      <p>Add pages under <code>src/pages</code> and wrap them in the shared layout to keep the site consistent.</p>
+    </article>
+    <article>
+      <h3>Publish anywhere</h3>
+      <p>Build to <code>dist/</code> and publish the HTML, CSS, and assets to a static host.</p>
+    </article>
+  </div>
+</section>
+"#
+
+const STARTER_ABOUT: str = r#"---
+layout "../layouts/Site.typo"
+const title = "About · Fieldnote"
+---
+<article class="page">
+  <a class="back" href="/">← Home</a>
+  <h1>About Fieldnote.</h1>
+  <p class="lede">A responsive starter for publishing your work in your own words.</p>
+  <h2>Start with the content</h2>
+  <p>Edit <code>src/pages/index.typo</code> to make the home page your own. Add another page by creating a <code>.typo</code> file under <code>src/pages/</code>.</p>
+  <h2>Change the design</h2>
+  <p>Use <code>public/site.css</code> to change the site’s palette and typography. Edit <code>src/layouts/Site.typo</code> to update the navigation and footer across pages.</p>
+</article>
+"#
+
+const STARTER_CSS: str = r#"/* Design tokens */
+:root {
+  color-scheme: light;
+  --paper: #f7f5ee;
+  --ink: #22201b;
+  --muted: #59564d;
+  --line: #cbc6b7;
+  --accent: #4c36ab;
+  --art: #ded5ff;
+  --display: Georgia, 'Times New Roman', serif;
+  --body: system-ui, sans-serif;
+  --frame: 76rem;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { scroll-padding-block-start: 2rem; }
+body { margin: 0; background: var(--paper); color: var(--ink); font: 1rem/1.6 var(--body); }
+a { color: inherit; text-underline-offset: .25em; }
+a:hover { color: var(--accent); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 5px; }
+code { font-size: .88em; overflow-wrap: anywhere; }
+.responsive-image { display: block; max-width: 100%; height: auto; }
+.frame { width: min(var(--frame), calc(100% - clamp(2rem, 8vw, 8rem))); margin-inline: auto; }
+.skip { position: absolute; inset: .75rem auto auto 1rem; z-index: 1; background: var(--paper); padding: .5rem 1rem; }
+.skip:not(:focus) { clip-path: inset(50%); }
+
+.site-header, .site-footer { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+.site-header { padding-block: 1.5rem; border-bottom: 1px solid var(--line); }
+.site-header nav { display: flex; flex-wrap: wrap; gap: .5rem clamp(1rem, 3vw, 2.5rem); }
+.site-header nav a { font-weight: 600; text-decoration: none; }
+.site-header nav a:hover { text-decoration: underline; }
+.wordmark { display: inline-flex; align-items: center; gap: .6rem; font: 700 1.55rem/1 var(--display); text-decoration: none; }
+.wordmark-mark { inline-size: .8rem; block-size: .8rem; background: var(--accent); transform: rotate(45deg); }
+
+.hero { display: grid; grid-template-columns: 1fr .86fr; align-items: center; gap: clamp(1.5rem, 5vw, 5rem); padding-block: clamp(2rem, 7vw, 6rem); }
+h1, h2, h3, p { margin: 0; }
+h1, h2, h3 { font-family: var(--display); font-weight: 400; }
+h1 { font-size: clamp(3.1rem, 7.4vw, 7rem); line-height: .96; letter-spacing: -.065em; }
+h1 em { color: var(--accent); }
+.hero p, .lede { max-width: 33ch; margin-block-start: 1.5rem; color: var(--muted); font-size: clamp(1.1rem, 1.6vw, 1.3rem); }
+.button { margin-block-start: 1.7rem; display: inline-flex; align-items: center; gap: .9rem; background: var(--ink); color: var(--paper); padding: .8rem 1.05rem; text-decoration: none; font-weight: 650; }
+.button:hover { background: var(--accent); color: white; }
+
+.cover { position: relative; display: grid; place-items: center; aspect-ratio: 1.08; isolation: isolate; overflow: hidden; background: var(--art); color: #30206f; }
+.cover-grid { position: absolute; inset: 0; background-image: linear-gradient(#30206f24 1px, transparent 1px), linear-gradient(90deg, #30206f24 1px, transparent 1px); background-size: 12.5% 12.5%; }
+.cover-orbit, .cover-disc { position: absolute; border-radius: 50%; }
+.cover-orbit { width: 78%; aspect-ratio: 1; border: 1px solid #30206f70; }
+.orbit-one { transform: translate(-22%, -15%); }
+.orbit-two { transform: translate(25%, 18%); }
+.cover-disc { width: 59%; aspect-ratio: 1; background: #b09af4; transform: translate(12%, -8%); }
+.cover-type { position: relative; font: italic 400 clamp(7rem, 18vw, 17rem)/.9 var(--display); letter-spacing: -.14em; transform: translate(-.07em, -.06em); }
+.cover-type span { color: #4c36ab; }
+
+.features { border-top: 1px solid var(--line); padding-block: 2rem 4rem; }
+.features h2, .page h2 { font-size: clamp(1.6rem, 3vw, 2.4rem); letter-spacing: -.04em; }
+.feature-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: clamp(1rem, 4vw, 3rem); margin-block-start: 1.5rem; }
+.feature-grid article { border-top: 2px solid var(--accent); padding-block-start: 1rem; }
+.feature-grid h3 { font-size: 1.45rem; }
+.feature-grid p, .page p { color: var(--muted); margin-block-start: .5rem; }
+.page { max-width: 48rem; padding-block: clamp(2rem, 8vw, 6rem); }
+.page h1 { margin-block-start: 1.3rem; }
+.page h2 { margin-block-start: 2rem; }
+.page p.lede { margin-block-start: 1rem; }
+.back { font-weight: 650; color: var(--accent); }
+.site-footer { border-top: 1px solid var(--line); padding-block: 1.4rem 2rem; }
+.site-footer span { color: var(--muted); font-size: .9rem; }
+
+@media (max-width: 48rem) {
+  .hero { grid-template-columns: 1fr; }
+  .hero h1 br { display: none; }
+  .cover { aspect-ratio: 1.4; }
+  .cover-type { font-size: clamp(7rem, 28vw, 14rem); }
+  .feature-grid { grid-template-columns: 1fr; }
+}
+"#
+
+test "creates a buildable starter without overwriting an existing site" {
+    provide { std.sys.MemFs } {
+        new_site("/fieldnote")?
+        let page = "/fieldnote/src/pages/index.typo"
+        let source = std.sys.Fs.read_text(page)?
+        let html = render(source, page)?
+        assert html.contains("<title>Fieldnote · Make room for your ideas</title>")
+        assert html.contains("id=\"features\"")
+        assert !html.contains("<script")
+        assert std.sys.Fs.exists("/fieldnote/public/site.css")?
+        let refused = try { new_site("/fieldnote")?; false } catch {
+            std.sys.IoError { kind: .Exists, .. } => true,
+            _ => ?
+        }
+        assert refused
+        assert std.sys.Fs.read_text(page)? == source
+    }
+}

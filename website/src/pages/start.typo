@@ -1,0 +1,25 @@
+---
+layout "../layouts/Docs.typo"
+const title = "Get started"
+const root = "../"
+---
+<article class="prose">
+  <h1>Get started.</h1>
+  <p class="intro">Build the standalone CLI with the Blood toolchain, then scaffold a site.</p>
+  <h2>Build and run</h2>
+  <pre><code>blood build --release -o type-o
+./type-o new my-site fieldnote
+./type-o dev my-site</code></pre>
+  <p>Open <code>http://127.0.0.1:4321/</code>. Reload after editing a source file and <code>dev</code> rebuilds when needed. If a rebuild fails, it keeps serving the last successful output.</p>
+  <h2>Choose a starter</h2>
+  <dl>
+    <dt>Fieldnote</dt><dd>A light editorial starter for a portfolio or a small site.</dd>
+    <dt>Waypoint</dt><dd>A dark journal starter with Markdown entries, a custom collection index, and topic pages.</dd>
+  </dl>
+  <h2>Build and check</h2>
+  <pre><code>./type-o build my-site
+./type-o check my-site
+./type-o preview my-site</code></pre>
+  <p><code>build</code> writes to <code>dist/</code>. <code>check</code> reports missing local links and asset references in the emitted HTML. <code>preview</code> serves the existing build.</p>
+  <a class="text-next" href="../reference/">Read the reference ↗</a>
+</article>

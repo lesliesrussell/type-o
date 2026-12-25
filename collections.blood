@@ -1,0 +1,229 @@
+namespace type_o
+
+const PAGE_SIZE: u64 = 10
+
+struct CollectionEntry {
+    title: str,
+    date: str,
+    summary: str,
+    tags: Vec<str>,
+    url: str,
+}
+
+@derive(std.Json)
+struct EntryMetadata {
+    @std.Json(omit_empty) title: str = "",
+    @std.Json(omit_empty) date: str = "",
+    @std.Json(omit_empty) summary: str = "",
+    @std.Json(omit_empty) tags: Vec<str> = [],
+}
+
+fn read_entry(source: str, path: str) -> (EntryMetadata, str) fails { BuildError } {
+    let input = source.replace("\r\n", "\n")
+    if !input.starts_with("---\n") { return (EntryMetadata {}, move input) }
+    let end = input.find_from("\n---\n", 3) ?? input.len()
+    if end == input.len() || end < 4 {
+        fail BuildError { path: path.clone(), message: "Expected a JSON metadata object between --- lines" }
+    }
+    let metadata = try { std.json.decode<EntryMetadata>(input[4..end])? } catch {
+        std.json.Bad { .. } => fail BuildError { path: path.clone(), message: "Invalid collection metadata JSON" }
+    }
+    if !metadata.date.is_empty() {
+        let valid = try { let date = std.time.parse_date(metadata.date)?; std.time.format_date(date) == metadata.date } catch { std.Malformed { .. } => false }
+        if !valid {
+            fail BuildError { path: path.clone(), message: "Use YYYY-MM-DD for entry dates" }
+        }
+    }
+    for tag in metadata.tags {
+        if !is_slug(tag) {
+            fail BuildError { path: path.clone(), message: "Use lowercase slugs for collection tags" }
+        }
+    }
+    (move metadata, input[end + 5..input.len()].clone())
+}
+
+fn bind_entry(mut bindings: Map<str, str>, prefix: str, entry: CollectionEntry) {
+    bindings.insert("$prefix.title", escape_html(entry.title))
+    bindings.insert("$prefix.date", escape_html(entry.date))
+    bindings.insert("$prefix.summary", escape_html(entry.summary))
+    bindings.insert("$prefix.url", escape_html(entry.url))
+    bindings.insert("$prefix.tags", escape_html(std.text.join(entry.tags, ", ")))
+}
+
+fn build_entry(path: str, leaf: str, collection: str, output: str, layout: str) -> CollectionEntry needs { std.sys.Fs } fails { BuildError, std.sys.IoError, std.Malformed } {
+    let (metadata, body) = read_entry(std.sys.Fs.read_text(path)?, path)?
+    let page = markdown(body, leaf)
+    let title = if metadata.title.is_empty() { page.title.clone() } else { metadata.title.clone() }
+    let html = content_document(title, page.markup, layout)?
+    write_output(path, std.path.join(output, "$leaf/index.html"), html)?
+    CollectionEntry { title: move title, date: metadata.date.clone(), summary: metadata.summary.clone(), tags: metadata.tags.clone(), url: "/$collection/$leaf/" }
+}
+
+struct CollectionIndex {
+    template: str,
+    layout: str,
+    source: str,
+    output: str,
+    url: str,
+    title: str,
+    topic: str = "",
+    feed: str = "",
+}
+
+fn page_link(root: str, page: u64) -> str {
+    if page <= 1 { root.clone() } else { "${root}page/$page/" }
+}
+
+fn write_indexes(index: CollectionIndex, entries: Vec<CollectionEntry>) -> u64 needs { std.sys.Fs } fails { BuildError, std.sys.IoError, std.Malformed } {
+    let custom = std.sys.Fs.exists(index.template)?
+    let count = (entries.len() + PAGE_SIZE - 1) / PAGE_SIZE
+    for number in 1..=count {
+        let start = (number - 1) * PAGE_SIZE
+        let rows = entries.slice(start, std.num.min(start + PAGE_SIZE, entries.len()))
+        let previous = if number > 1 { page_link(index.url, number - 1) } else { "" }
+        let next = if number < count { page_link(index.url, number + 1) } else { "" }
+        let html = if custom {
+            let bindings = Map.new<str, str>()
+            bindings.insert("title", escape_html(index.title))
+            bindings.insert("topic", escape_html(index.topic))
+            bindings.insert("feed", escape_html(index.feed))
+            bindings.insert("page", "$number")
+            bindings.insert("pageCount", "$count")
+            bindings.insert("previous", previous.clone())
+            bindings.insert("next", next.clone())
+            render(std.sys.Fs.read_text(index.template)?, index.template, 0, .Some(LayoutContent {
+                slots: Map.new<str, str>(),
+                bindings: move bindings,
+                entries: .Some(rows.clone()),
+            }))?
+        } else {
+            content_document(index.title, default_index(index.title, rows, previous, next), index.layout)?
+        }
+        let file = if number == 1 { "index.html" } else { "page/$number/index.html" }
+        write_output(index.source, std.path.join(index.output, file), html)?
+    }
+    count
+}
+
+fn default_index(title: str, rows: Vec<CollectionEntry>, previous: str, next: str) -> str {
+    let html = "<h1>${escape_html(title)}</h1>\n<ul>\n"
+    for entry in rows {
+        html.push("<li><a href=\"${entry.url}\">${escape_html(entry.title)}</a>")
+        if !entry.date.is_empty() { html.push(" <time datetime=\"${entry.date}\">${entry.date}</time>") }
+        if !entry.summary.is_empty() { html.push("<p>${escape_html(entry.summary)}</p>") }
+        html.push("</li>\n")
+    }
+    html.push("</ul>\n")
+    if !previous.is_empty() { html.push("<a rel=\"prev\" href=\"$previous\">Previous</a> ") }
+    if !next.is_empty() { html.push("<a rel=\"next\" href=\"$next\">Next</a>") }
+    html
+}
+
+fn rss(collection: str, entries: Vec<CollectionEntry>, origin: str) -> str {
+    let link = escape_html("$origin/$collection/")
+    let title = escape_html(collection)
+    let feed = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<rss version=\"2.0\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><channel><title>$title</title><link>$link</link><description>Latest entries in $title</description>\n"
+    for entry in entries {
+        let url = escape_html("$origin${entry.url}")
+        feed.push("<item><title>${escape_html(entry.title)}</title><link>$url</link><guid>$url</guid>")
+        if !entry.summary.is_empty() { feed.push("<description>${escape_html(entry.summary)}</description>") }
+        if !entry.date.is_empty() { feed.push("<dc:date>${entry.date}</dc:date>") }
+        for tag in entry.tags { feed.push("<category>${escape_html(tag)}</category>") }
+        feed.push("</item>\n")
+    }
+    feed.push("</channel></rss>\n")
+    feed
+}
+
+fn build_collection(directory: str, collection: str, templates: str, output: str, layout: str, origin: str) -> u64 needs { std.sys.Fs } fails { BuildError, std.sys.IoError, std.Malformed } {
+    let entries = Vec.new<CollectionEntry>()
+    let topics = Set.new<str>()
+    let destination = std.path.join(output, collection)
+    for entry in std.sys.Fs.list(directory)? {
+        if entry.kind != std.sys.FileKind.File || !entry.name.ends_with(MARKDOWN_SUFFIX) { continue }
+        let leaf = entry.name[0..entry.name.len() - MARKDOWN_SUFFIX.len()].clone()
+        let source = std.path.join(directory, entry.name)
+        if !is_slug(leaf) || leaf == "page" || leaf == "topic" {
+            fail BuildError { path: source.clone(), message: "Use a lowercase entry slug other than page or topic" }
+        }
+        let item = build_entry(source, leaf, collection, destination, layout)?
+        for tag in item.tags { topics.insert(tag.clone()) }
+        entries.push(move item)
+    }
+    if entries.is_empty() { return 0 }
+    entries.sort_by { left, right =>
+        if left.date == right.date { left.url.cmp(right.url) } else { right.date.cmp(left.date) }
+    }
+    let index = CollectionIndex { template: std.path.join(templates, "$collection.typo"), layout: layout.clone(), source: directory.clone(), output: destination.clone(), url: "/$collection/", title: collection.clone(), feed: if origin.is_empty() { "" } else { "/$collection/feed.xml" } }
+    let count = entries.len() + write_indexes(index, entries)?
+    for topic in topics.items_view() {
+        let filtered = Vec.new<CollectionEntry>()
+        for item in entries {
+            if item.tags.contains(topic) { filtered.push(item.clone()) }
+        }
+        let topic_index = CollectionIndex {
+            output: std.path.join(destination, "topic/$topic"),
+            url: "/$collection/topic/$topic/",
+            title: "$collection · $topic",
+            topic: topic.clone(),
+            ..index.clone()
+        }
+        count = count + write_indexes(topic_index, filtered)?
+    }
+    if !origin.is_empty() {
+        write_output(directory, std.path.join(destination, "feed.xml"), rss(collection, entries, origin))?
+    }
+    count
+}
+
+fn build_collections(site: str, output: str, layout: str) -> u64 needs { std.sys.Fs } fails { BuildError, std.sys.IoError, std.Malformed } {
+    let root = std.path.join(site, "src/content")
+    if !std.sys.Fs.exists(root)? { return 0 }
+    let templates = std.path.join(site, "src/collections")
+    let config = std.path.join(site, "site.url")
+    let origin = if std.sys.Fs.exists(config)? { origin_from(std.sys.Fs.read_text(config)?.trim(), config)? } else { "" }
+    let count: u64 = 0
+    for collection in std.sys.Fs.list(root)? {
+        if collection.kind != std.sys.FileKind.Dir || collection.name.starts_with(".") { continue }
+        let directory = std.path.join(root, collection.name)
+        if !is_slug(collection.name) {
+            fail BuildError { path: directory.clone(), message: "Use a lowercase collection slug" }
+        }
+        count = count + build_collection(directory, collection.name, templates, output, layout, origin)?
+    }
+    count
+}
+
+fn origin_from(value: str, path: str) -> str fails { BuildError } {
+    let url = try { std.url.parse(value)? } catch {
+        std.Malformed { .. } => fail BuildError { path: path.clone(), message: "Expected an http:// or https:// origin" }
+    }
+    if (url.scheme != "https" && url.scheme != "http") || url.host.is_empty() || !url.userinfo.is_empty() ||
+        url.path != "/" || url.query.is_some() || url.fragment.is_some() {
+        fail BuildError { path: path.clone(), message: "Use an HTTP origin without credentials, a path, or a query" }
+    }
+    url.origin()
+}
+
+test "validates collection metadata and keeps feed text escaped" {
+    let input = r#"---
+{"title":"A & B","date":"2026-07-01","summary":"<draft>","tags":["field-notes"]}
+---
+# Body"#
+    let (metadata, body) = read_entry(input, "entry.md")?
+    assert metadata.date == "2026-07-01"
+    assert body == "# Body"
+    let entries: Vec<CollectionEntry> = [CollectionEntry {
+        title: metadata.title.clone(),
+        date: metadata.date.clone(),
+        summary: metadata.summary.clone(),
+        tags: metadata.tags.clone(),
+        url: "/notes/entry/",
+    }]
+    let feed = rss("notes", entries, "https://example.com")
+    assert feed.contains("<title>A &amp; B</title>")
+    assert feed.contains("<description>&lt;draft&gt;</description>")
+    assert feed.contains("<category>field-notes</category>")
+    assert page_link("/notes/", 2) == "/notes/page/2/"
+    assert origin_from("https://EXAMPLE.com:443/", "site.url")? == "https://example.com"
+}

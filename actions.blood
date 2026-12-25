@@ -1,0 +1,130 @@
+namespace type_o
+
+const ACTION_PREFIX: str = "/_actions/"
+const ACTION_LIMIT: u64 = 8192
+
+fn action_filename(name: str) -> str {
+    if std.os.target() is .Windows { "$name.exe" } else { name.clone() }
+}
+
+fn build_actions(source: str, output: str) needs { std.sys.Fs, std.sys.Process } fails { BuildError, std.sys.IoError } {
+    if !std.sys.Fs.exists(source)? { return }
+    for entry in std.sys.Fs.list(source)? {
+        if entry.kind != std.sys.FileKind.Dir || entry.name.starts_with(".") { continue }
+        let package_dir = std.path.join(source, entry.name)
+        if !std.sys.Fs.exists(std.path.join(package_dir, "package.blood"))? { continue }
+        if !is_slug(entry.name) {
+            fail BuildError { path: package_dir.clone(), message: "Use a lowercase action slug" }
+        }
+        let directory = std.path.join(output, ".type-o-actions")
+        std.sys.Fs.make_dir_all(directory)?
+        let target = std.path.join(std.sys.Fs.resolve(directory)?, action_filename(entry.name))
+        if std.sys.Fs.exists(target)? {
+            fail BuildError { path: package_dir.clone(), message: "Multiple inputs produce $target" }
+        }
+        let command = std.sys.command("blood")
+        command.cwd = package_dir.clone()
+        command.args = ["build", "-o", target.clone()]
+        let _ = try { std.sys.Process.run(command)? } catch {
+            std.sys.Nonzero { output: result } => fail BuildError { path: package_dir.clone(), message: "Action build failed\n${result.stderr.trim()}" },
+            _ => ?
+        }
+    }
+}
+
+fn form_length(headers: str, origin: str) -> Option<u64> {
+    let length: Option<u64> = .None
+    let content_type = ""
+    let request_origin = ""
+    for line in headers.split("\r\n") {
+        let colon = line.find(":") ?? line.len()
+        if colon == line.len() { continue }
+        let key = std.text.ascii_lower_str(line[0..colon].trim())
+        let value = line[colon + 1..line.len()].trim()
+        if key == "transfer-encoding" { return .None }
+        if key == "content-length" {
+            if length.is_some() { return .None }
+            let size = std.num.parse_u64(value) ?? (ACTION_LIMIT + 1)
+            if size > ACTION_LIMIT { return .None }
+            length = .Some(size)
+        } else if key == "content-type" {
+            if !content_type.is_empty() { return .None }
+            content_type = value.clone()
+        } else if key == "origin" {
+            if !request_origin.is_empty() { return .None }
+            request_origin = value.clone()
+        }
+    }
+    if request_origin != origin || content_type != "application/x-www-form-urlencoded" {
+        return .None
+    }
+    length
+}
+
+fn run_action(executable: str, site: str, body: [u8]) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
+    let command = std.sys.command(executable)
+    command.cwd = site.clone()
+    command.timeout_ns = 3000000000
+    let child = std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true })?
+    try { child.write_all(body)? } catch {
+        error => {
+            std.sys.IoChild.abort(move child)
+            fail error
+        }
+    }
+    std.sys.IoChild.close(move child)?
+}
+
+fn serve_action(client: std.os.Fd, request: HttpRequest, root: str, origin: str, path: str, deadline: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let plain = "text/plain; charset=utf-8"
+    let name = path[ACTION_PREFIX.len()..path.len()].trim()
+    if !is_slug(name) {
+        respond(client, "404 Not Found", plain, "Action not found\n", false)?
+        return
+    }
+    let .Some(length) = form_length(request.headers, origin) else {
+        respond(client, "400 Bad Request", plain, "Expected a same-origin URL-encoded form\n", false)?
+        return
+    }
+    let executable = std.path.join(std.path.join(root, ".type-o-actions"), action_filename(name))
+    let action = try { std.sys.Fs.stat(executable)? } catch {
+        std.sys.IoError { kind: .NotFound | .NotDir, .. } => {
+            respond(client, "404 Not Found", plain, "Action not found\n", false)?
+            return
+        },
+        _ => ?
+    }
+    if action.kind != std.sys.FileKind.File {
+        respond(client, "404 Not Found", plain, "Action not found\n", false)?
+        return
+    }
+    let body = std.bytes.Bytes.new()
+    let available = std.num.min(length, request.body.len())
+    body.push_bytes(std.bytes.of_str(request.body).view_of()[0..available])
+    while body.len() < length {
+        if receive_before(client, mut body, length - body.len(), deadline)? == 0 {
+            respond(client, "400 Bad Request", plain, "Incomplete form\n", false)?
+            return
+        }
+    }
+    let output = try { run_action(std.sys.Fs.resolve(executable)?, std.path.parent(root) ?? ".", body.view_of())? } catch {
+        std.sys.IoError { path: error_path, kind } => {
+            std.sys.Stdio.eprintln("Action $name: $kind $error_path")
+            respond(client, "500 Internal Server Error", plain, "Action failed\n", false)?
+            return
+        }
+    }
+    if output.status is .Code(0) {
+        respond(client, "200 OK", "text/html; charset=utf-8", output.stdout, false)?
+    } else {
+        std.sys.Stdio.eprintln("Action $name: ${output.stderr}")
+        respond(client, "500 Internal Server Error", plain, "Action failed\n", false)?
+    }
+}
+
+test "accepts bounded same-origin form input" {
+    let headers = "Origin: http://127.0.0.1:4321\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 16"
+    assert form_length(headers, "http://127.0.0.1:4321") == .Some(16)
+    assert form_length(headers, "http://127.0.0.1:4322").is_none()
+    assert form_length("$headers\r\nContent-Length: 15", "http://127.0.0.1:4321").is_none()
+}

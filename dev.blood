@@ -1,0 +1,67 @@
+namespace type_o
+
+struct DevState {
+    site: str,
+    snapshot: Option<Vec<str>>,
+}
+
+fn source_snapshot(site: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let snapshot = Vec.new<str>()
+    collect_sources(std.path.join(site, "src"), true, mut snapshot)?
+    collect_sources(std.path.join(site, "public"), false, mut snapshot)?
+    collect_sources(std.path.join(site, "site.url"), false, mut snapshot)?
+    collect_sources(std.path.join(site, "assets.json"), false, mut snapshot)?
+    snapshot.sort()
+    snapshot
+}
+
+fn collect_sources(path: str, ignore_compiler_state: bool, mut snapshot: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let metadata = try { std.sys.Fs.stat(path)? } catch {
+        std.sys.IoError { kind: .NotFound | .NotDir, .. } => return,
+        _ => ?
+    }
+    if metadata.kind == std.sys.FileKind.File {
+        snapshot.push("${metadata.modified.ns} ${metadata.changed.ns} ${metadata.inode} ${metadata.len} $path")
+    } else if metadata.kind == std.sys.FileKind.Dir {
+        snapshot.push("directory $path")
+        for entry in std.sys.Fs.list(path)? {
+            if ignore_compiler_state && (entry.name == ".blood" || entry.name == ".git") { continue }
+            collect_sources(std.path.join(path, entry.name), ignore_compiler_state, mut snapshot)?
+        }
+    }
+}
+
+fn refresh(mut dev: DevState) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    try {
+        let .Some(previous) = dev.snapshot else { return }
+        let snapshot = source_snapshot(dev.site)?
+        if snapshot == previous { return }
+        // Keep the attempted revision so a bad edit is reported once.
+        dev.snapshot = .Some(move snapshot)
+        let count = build(dev.site)?
+        std.sys.Stdio.write_out("Rebuilt $count page(s)\n")?
+    } catch {
+        BuildError { path, message } => std.sys.Stdio.eprintln("Rebuild: $path: $message"),
+        std.sys.IoError { path, kind } => std.sys.Stdio.eprintln("Rebuild: $path: $kind"),
+        std.Malformed { .. } => std.sys.Stdio.eprintln("Rebuild: Expected UTF-8 text")
+    }
+}
+
+test "tracks sources, assets, and removals while ignoring compiler state" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/site/src/.blood")?
+        std.sys.Fs.make_dir_all("/site/public")?
+        let initial = source_snapshot("/site")?
+        std.sys.write_text("/site/src/.blood/cache", "ignored")?
+        assert source_snapshot("/site")? == initial
+        std.sys.write_text("/site/src/index.typo", "<p>first</p>")?
+        let with_page = source_snapshot("/site")?
+        assert with_page != initial
+        std.sys.write_text("/site/src/index.typo", "<p>updated page</p>")?
+        assert source_snapshot("/site")? != with_page
+        std.sys.Fs.remove("/site/src/index.typo")?
+        assert source_snapshot("/site")? == initial
+        std.sys.write_text("/site/public/site.css", "body {}")?
+        assert source_snapshot("/site")? != initial
+    }
+}

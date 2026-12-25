@@ -1,0 +1,5 @@
+Package {
+    name: "greet"
+    entry: "greet.main"
+    caps: [.Stdio]
+}

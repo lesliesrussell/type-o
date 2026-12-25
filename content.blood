@@ -1,0 +1,150 @@
+namespace type_o
+
+const MARKDOWN_SUFFIX: str = ".md"
+
+struct MarkdownPage {
+    title: str,
+    markup: str,
+}
+
+fn markdown(source: str, fallback: str) -> MarkdownPage {
+    let title = fallback.clone()
+    let has_title = false
+    let markup = ""
+    let items = false
+    let code = false
+    let paragraph = false
+    let normalized = source.replace("\r\n", "\n")
+    for line in normalized.lines() {
+        let trimmed = line.trim()
+        if code {
+            if trimmed.starts_with("```") {
+                markup.push("</code></pre>\n")
+                code = false
+            } else {
+                markup.push(escape_html(line))
+                markup.push("\n")
+            }
+            continue
+        }
+        if !trimmed.starts_with("- ") && items {
+            markup.push("</ul>\n")
+            items = false
+        }
+        let heading = heading_level(trimmed)
+        if paragraph && (trimmed.is_empty() || heading > 0 || trimmed.starts_with("- ") || trimmed.starts_with("```")) {
+            markup.push("</p>\n")
+            paragraph = false
+        }
+        if trimmed.starts_with("```") {
+            markup.push("<pre><code>")
+            code = true
+        } else if heading > 0 {
+            let label = trimmed[heading + 1..trimmed.len()].clone()
+            if heading == 1 && !has_title { title = label.clone(); has_title = true }
+            markup.push("<h$heading>${inline_markdown(label)}</h$heading>\n")
+        } else if trimmed.starts_with("- ") {
+            if !items { markup.push("<ul>\n"); items = true }
+            let item = trimmed[2..trimmed.len()].clone()
+            markup.push("<li>${inline_markdown(item)}</li>\n")
+        } else if !trimmed.is_empty() {
+            markup.push(if paragraph { " " } else { "<p>" })
+            markup.push(inline_markdown(trimmed))
+            paragraph = true
+        }
+    }
+    if paragraph { markup.push("</p>\n") }
+    if items { markup.push("</ul>\n") }
+    if code { markup.push("</code></pre>\n") }
+    MarkdownPage { title: move title, markup: move markup }
+}
+
+fn inline_markdown(line: str) -> str {
+    let output = ""
+    let offset: u64 = 0
+    while offset < line.len() {
+        let next = offset + std.text.decode_char(line, offset).len
+        let remaining = line[offset..line.len()]
+        let delimiter = if remaining.starts_with("**") { "**" } else if remaining.starts_with("*") { "*" } else if remaining.starts_with("`") { "`" } else { "" }
+        if !delimiter.is_empty() {
+            let start = offset + delimiter.len()
+            let close = line.find_from(delimiter, start) ?? line.len()
+            if close > start && close < line.len() {
+                let tag = if delimiter == "**" { "strong" } else if delimiter == "*" { "em" } else { "code" }
+                let text = escape_html(line[start..close].clone())
+                output.push("<$tag>$text</$tag>")
+                offset = close + delimiter.len()
+                continue
+            }
+        }
+        if remaining.starts_with("[") {
+            let split = line.find_from("](", offset + 1) ?? line.len()
+            if split < line.len() {
+                let close = line.find_from(")", split + 2) ?? line.len()
+                if close < line.len() {
+                    let target = line[split + 2..close]
+                    if target.starts_with("https://") || target.starts_with("http://") || (target.starts_with("/") && !target.starts_with("//") && !target.contains("\\")) || target.starts_with("#") {
+                        let href = escape_html(target.clone())
+                        let text = escape_html(line[offset + 1..split].clone())
+                        output.push("<a href=\"$href\">$text</a>")
+                        offset = close + 1
+                        continue
+                    }
+                }
+            }
+        }
+        output.push(escape_html(line[offset..next].clone()))
+        offset = next
+    }
+    output
+}
+
+fn heading_level(line: str) -> u64 {
+    let count: u64 = 0
+    while count < line.len() && line.byte(count) == 35u8 { count = count + 1 }
+    if count > 0 && count <= 6 && count + 1 < line.len() && line.byte(count) == 32u8 { count } else { 0 }
+}
+
+fn content_document(title: str, markup: str, layout: str) -> str needs { std.sys.Fs } fails { BuildError, std.sys.IoError, std.Malformed } {
+    if std.sys.Fs.exists(layout)? {
+        let slots = Map.new<str, str>()
+        let bindings = Map.new<str, str>()
+        slots.insert("", markup.clone())
+        bindings.insert("title", escape_html(title))
+        return render(std.sys.Fs.read_text(layout)?, layout, 0, .Some(LayoutContent { slots: move slots, bindings: move bindings, layout: true }))?
+    }
+    "<!doctype html>\n<html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>${escape_html(title)}</title><main>$markup</main></html>\n"
+}
+
+fn write_markdown(source: str, destination: str, layout: str) -> str needs { std.sys.Fs } fails { BuildError, std.sys.IoError, std.Malformed } {
+    let page = markdown(std.sys.Fs.read_text(source)?, std.path.file_name(source) ?? source.clone())
+    let html = content_document(page.title, page.markup, layout)?
+    write_output(source, destination, html)?
+    page.title
+}
+
+fn is_slug(value: str) -> bool {
+    if value.is_empty() || value.starts_with("-") || value.ends_with("-") { return false }
+    for index in 0..value.len() {
+        let byte = value.byte(index)
+        if !(byte >= 97u8 && byte <= 122u8) && !(byte >= 48u8 && byte <= 57u8) && byte != 45u8 {
+            return false
+        }
+    }
+    true
+}
+
+
+test "renders Markdown and escapes embedded HTML" {
+    let page = markdown("# Entry\n\nTwo\nlines.\n\n- A\n- B\n\n<div>text</div>", "fallback")
+    assert page.title == "Entry"
+    assert page.markup.contains("<p>Two lines.</p>")
+    assert page.markup.contains("<ul>\n<li>A</li>\n<li>B</li>\n</ul>")
+    assert page.markup.contains("&lt;div&gt;text&lt;/div&gt;")
+}
+
+test "supports inline Markdown without accepting unsupported links" {
+    assert inline_markdown("Café **bold** *em* `x` [docs](/guide/)") ==
+        "Café <strong>bold</strong> <em>em</em> <code>x</code> <a href=\"/guide/\">docs</a>"
+    assert inline_markdown("[link](data:text/plain,example)") == "[link](data:text/plain,example)"
+}

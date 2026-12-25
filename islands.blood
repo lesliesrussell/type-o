@@ -1,0 +1,27 @@
+namespace type_o
+
+// Each island is its own Blood package so it can declare its Wasm ABI independently.
+fn build_islands(source: str, stage: str) needs { std.sys.Fs, std.sys.Process } fails { BuildError, std.sys.IoError } {
+    if !std.sys.Fs.exists(source)? { return }
+    for entry in std.sys.Fs.list(source)? {
+        if entry.kind != std.sys.FileKind.Dir { continue }
+        let package_dir = std.path.join(source, entry.name)
+        if !std.sys.Fs.exists(std.path.join(package_dir, "package.blood"))? { continue }
+        let output_dir = std.path.join(stage, "_islands")
+        std.sys.Fs.make_dir_all(output_dir)?
+        let output = std.path.join(std.sys.Fs.resolve(output_dir)?, "${entry.name}.wasm")
+        if std.sys.Fs.exists(output)? {
+            fail BuildError { path: package_dir.clone(), message: "Multiple inputs produce $output" }
+        }
+        let command = std.sys.command("blood")
+        command.cwd = package_dir.clone()
+        command.args = ["build", "--target", "wasm32-unknown-unknown", "--emit", "cdylib", "-o", output.clone()]
+        let _ = try { std.sys.Process.run(command)? } catch {
+            std.sys.Nonzero { output: result } => {
+                let details = if result.stderr.is_empty() { result.stdout.clone() } else { result.stderr.clone() }
+                fail BuildError { path: package_dir.clone(), message: "WebAssembly build failed\n${details.trim()}" }
+            },
+            _ => ?
+        }
+    }
+}

@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Build static sites with type-o, a Blood-native web framework that ships zero JavaScript.">
+  <title>Reference · type-o</title>
+  <link rel="stylesheet" href="../manual.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="mast frame">
+    <a class="brand" href="../"><span class="brand-mark" aria-hidden="true"></span>type-o</a>
+    <nav aria-label="Main">
+      <a href="../start/">get started <span aria-hidden="true">↗</span></a>
+      <a href="../reference/">reference <span aria-hidden="true">↗</span></a>
+      <a href="../deploy/">deploy <span aria-hidden="true">↗</span></a>
+    </nav>
+  </header>
+  <main class="frame" id="main"><article class="prose">
+  <h1>Reference.</h1>
+  <p class="intro">File-based routes, reusable templates, and content you can keep in Git.</p>
+  <h2>Pages and layouts</h2>
+  <p>Put <code>.typo</code> or <code>.md</code> files in <code>src/pages/</code>. The page <code>guide.typo</code> builds to <code>dist/guide/index.html</code>. A layout inserts the page body at <code>&lt;slot /&gt;</code>.</p>
+  <pre><code>---
+layout "../layouts/Site.typo"
+const title = "Trail notes"
+---
+&lt;h1&gt;Reference&lt;/h1&gt;</code></pre>
+  <h2>Components</h2>
+  <p>Import a <code>.typo</code> component in frontmatter. Attributes pass string props, paired tags pass a default slot, and <code>&lt;fill name="summary"&gt;</code> supplies a named slot. <code>&lt;if&gt;</code> and <code>&lt;each&gt;</code> handle conditional and repeated content at build time.</p>
+  <h2>Collections</h2>
+  <p>Store entries under <code>src/content/&lt;collection&gt;/</code>. Optional JSON frontmatter supplies a title, date, summary, and tags. Entries are date-sorted, with ten per page. Put a custom index at <code>src/collections/&lt;collection&gt;.typo</code>. Set <code>site.url</code> to your public origin to produce an RSS feed.</p>
+  <h2>Assets</h2>
+  <p>Files in <code>public/</code> are copied into the build. List files in <code>assets.json</code> for fingerprinted URLs and optional responsive image widths. Resizing uses <code>sips</code> on macOS or ImageMagick elsewhere. Both starters include a responsive image component and support local fonts through CSS.</p>
+  <a class="text-next" href="../deploy/">Read the deployment guide ↗</a>
+</article>
+</main>
+  <footer class="foot frame"><p>built with type-o / <a href="https://blood-lang.org/">Blood ↗</a></p><p>zero JavaScript</p></footer>
+</body>
+</html>

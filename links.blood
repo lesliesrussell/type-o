@@ -1,0 +1,112 @@
+namespace type_o
+
+fn link_attributes(source: str, mut links: Vec<str>) {
+    let cursor: u64 = 0
+    while cursor < source.len() {
+        if attribute_space(source.byte(cursor)) { cursor = cursor + 1; continue }
+        let start = cursor
+        while cursor < source.len() && !attribute_space(source.byte(cursor)) && source.byte(cursor) != 61u8 {
+            cursor = cursor + 1
+        }
+        let name = std.text.ascii_lower_str(source[start..cursor].clone())
+        while cursor < source.len() && attribute_space(source.byte(cursor)) { cursor = cursor + 1 }
+        if cursor == source.len() || source.byte(cursor) != 61u8 { continue }
+        cursor = cursor + 1
+        while cursor < source.len() && attribute_space(source.byte(cursor)) { cursor = cursor + 1 }
+        if cursor == source.len() { break }
+        let quoted = source.byte(cursor) == 34u8 || source.byte(cursor) == 39u8
+        let delimiter = source.byte(cursor)
+        if quoted { cursor = cursor + 1 }
+        let value_start = cursor
+        while cursor < source.len() && (if quoted { source.byte(cursor) != delimiter } else { !attribute_space(source.byte(cursor)) }) {
+            cursor = cursor + 1
+        }
+        let value = source[value_start..cursor].trim()
+        if quoted && cursor < source.len() { cursor = cursor + 1 }
+        if name == "href" || name == "src" || name == "poster" {
+            links.push(value.clone())
+        } else if name == "srcset" && !value.starts_with("data:") {
+            for candidate in value.split(",") {
+                let segment = candidate.trim()
+                let end = segment.find(" ") ?? segment.len()
+                links.push(segment[0..end].clone())
+            }
+        }
+    }
+}
+
+fn html_links(html: str) -> Vec<str> {
+    let links = Vec.new<str>()
+    let cursor: u64 = 0
+    while cursor < html.len() {
+        let open = html.find_from("<", cursor) ?? html.len()
+        if open == html.len() { break }
+        if html[open..html.len()].starts_with("<!--") {
+            let end = html.find_from("-->", open + 4) ?? html.len()
+            cursor = std.num.min(end + 3, html.len())
+            continue
+        }
+        cursor = open + 1
+        if tag_at(html, open) is .Some(tag) {
+            cursor = tag.end
+            if tag.name.starts_with("/") || tag.name.starts_with("!") { continue }
+            link_attributes(tag.attributes, mut links)
+        }
+    }
+    links
+}
+
+fn local_target(value: str, page: str) -> Option<str> {
+    if value.is_empty() || value.starts_with("#") || value.starts_with("?") || value.starts_with("//") { return .None }
+    let end = std.num.min(value.find("?") ?? value.len(), value.find("#") ?? value.len())
+    let link = value[0..end].clone().replace("&amp;", "&")
+    if link.contains(":") { return .None }
+    let decoded = ""
+    if !(try { std.enc.push_percent_decode(mut decoded, link)?; true } catch { std.Malformed { .. } => false }) {
+        return .Some(link.clone())
+    }
+    let url = if decoded.starts_with("/") {
+        std.path.normalize(decoded)
+    } else {
+        std.path.normalize(std.path.join(std.path.parent(page) ?? "/", decoded))
+    }
+    .Some(move url)
+}
+
+fn check_links(root: str, folder: str, relative: str) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let broken: u64 = 0
+    for entry in std.sys.Fs.list(folder)? {
+        if entry.name.starts_with(".") { continue }
+        let path = std.path.join(folder, entry.name)
+        let page = std.path.join(relative, entry.name)
+        if entry.kind == std.sys.FileKind.Dir {
+            broken = broken + check_links(root, path, page)?
+        } else if entry.kind == std.sys.FileKind.File && entry.name.ends_with(".html") {
+            for target in html_links(std.sys.Fs.read_text(path)?) {
+                if local_target(target, page) is .Some(url) {
+                    if static_file(root, url)?.is_none() {
+                        std.sys.Stdio.eprintln("$page: missing $target")
+                        broken = broken + 1
+                    }
+                }
+            }
+        }
+    }
+    broken
+}
+
+fn audit_site(site: str) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { BuildError, std.sys.IoError, std.Malformed } {
+    let root = std.path.join(site, "dist")
+    if !std.sys.Fs.exists(root)? {
+        fail BuildError { path: root.clone(), message: "Build the site before checking links" }
+    }
+    check_links(root, root, "/")?
+}
+
+test "finds page references and resolves relative URLs" {
+    let links = html_links(r#"<a href="../about/?x=1">Go</a><!-- <a href="/ignored"> --><img src="/pic.png" srcset="/pic.png 1x, /large.png 2x">"#)
+    assert links.len() == 4
+    assert local_target(links[0], "/notes/item/index.html") == .Some("/notes/about")
+    assert local_target("#section", "/index.html").is_none()
+    assert local_target("https://example.com", "/index.html").is_none()
+}

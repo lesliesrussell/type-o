@@ -1,0 +1,18 @@
+---
+layout "../layouts/Docs.typo"
+const title = "Deploy"
+const root = "../"
+---
+<article class="prose">
+  <h1>Deploy.</h1>
+  <p class="intro">Ship a folder of static files, or run the Blood HTTP server when a site needs form actions.</p>
+  <h2>Static hosting</h2>
+  <p>Build and check the site, then publish the contents of <code>dist/</code>. Keep <code>.type-o-actions/</code> private. For a project site on GitHub Pages, use relative links and asset paths so the site works under its repository path. Include <code>.nojekyll</code> when publishing a prebuilt folder from a branch.</p>
+  <h2>Blood form actions</h2>
+  <p>Place a native Blood package in <code>src/actions/&lt;name&gt;/</code>. The handler reads URL-encoded form data from stdin and writes HTML to stdout. Configure <code>site.url</code> with your public origin and run <code>type-o serve my-site 4321</code> behind an HTTPS reverse proxy. The repository includes a Caddy configuration.</p>
+  <h2>WebAssembly</h2>
+  <p>Place a Blood package in <code>src/islands/&lt;name&gt;/</code>. With <code>wasm-ld</code> available, the build emits a module in <code>dist/_islands/</code>. A host can instantiate its exported functions. This release has no live DOM hydration.</p>
+  <h2>This documentation site</h2>
+  <p>These pages are built from <code>website/</code> with type-o. The generated files are in <code>docs/</code>, ready for GitHub Pages branch publishing.</p>
+  <a href="https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site">GitHub Pages publishing guide ↗</a>
+</article>
