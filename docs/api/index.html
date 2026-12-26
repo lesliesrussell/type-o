@@ -235,9 +235,13 @@
           <tr><td><code>editable_contract(model, fields)</code></td><td>Append editable form keys to the action’s derived <code>fields_json()</code> array. The request decoder sends their raw values as <code>draft: Vec&lt;type_o_model.DraftField&gt;</code>.</td></tr>
           <tr><td><code>record_draft(model)</code></td><td>Return editable values as form strings for display.</td></tr>
           <tr><td><code>draft_value(draft, name)</code></td><td>Return the original submitted string for a form key, or an empty string when absent.</td></tr>
-          <tr><td><code>edit_record(model, draft)</code></td><td>Return an updated typed record or a vector of <code>ModelIssue</code> values. The caller controls when to persist the record.</td></tr>
+          <tr><td><code>edit_record(model, draft, choices = [])</code></td><td>Return an updated typed record or a vector of <code>ModelIssue</code> values. The caller controls when to persist the record.</td></tr>
         </tbody>
       </table></div>
+      <h3 id="relationship-fields">Scoped relationship fields</h3>
+      <p>Declare a required editable <code>i64</code> with <code>belongs_to: "categories"</code> to render a native select. The related table supplies a positive integer <code>id</code>, a non-null text label, and the resource’s scope column. Use <code>display_column</code> to select a label column other than <code>name</code>. Define the table and foreign key in a migration.</p>
+      <p>Project resources match <code>project_id</code> against the authorized project. Ordinary resources match <code>owner</code> against the resource’s actor. Type-O uses the scoped options for submission validation and resolves saved IDs to labels for read-only details. Each select supports up to 250 options.</p>
+      <p>Custom actions can call <code>relationship_choices(db, model, scope)</code> with their authorized <code>ModelFilter</code> and pass the returned groups to <code>edit_record(model, draft, choices)</code>. Use <code>field_choices(choices, field)</code> to get one group’s options and <code>choice_label(options, value)</code> to look up a label by its form value.</p>
       <h3 id="model-validation">Model validation and atomic writes</h3>
       <div class="api-table"><table>
         <thead><tr><th scope="col">Operation</th><th scope="col">Behavior</th></tr></thead>

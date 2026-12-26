@@ -205,8 +205,8 @@ For production, set `site.url` and follow the [SQLite release workflow](https://
 
 The [Project Inbox example](examples/project-inbox/README.md) is the Type-O side
 of the Rails workflow comparison. It includes project roles, private
-attachments, and a durable worker. Its upgrade adds a required field from
-form to worker and records the files and lines changed.
+attachments, and a durable worker. Follow the upgrades to add a required
+Category field and then migrate it to a project-scoped relationship.
 
 ## Create a team issue tracker
 
@@ -252,6 +252,13 @@ In a generated resource, declare a field with
 it, keeps the submitted draft when validation fails or a revision conflicts,
 and shows the saved value in read-only details. Add a migration for the column.
 If the field belongs in a queued job, update the payload and consumers explicitly.
+
+For a foreign key, declare a required editable `i64` with
+`belongs_to: "categories"` in the model annotation. Type-O renders a native
+select using the resource’s owner or project scope, validates the submitted
+ID in that scope, and displays the related name. Define the related table
+and foreign key in a migration. See the
+[scoped relationship guide](https://lesliesrussell.github.io/type-o/reference/#relationship-fields).
 
 Use `query_models` for typed predicates, ordering, and cursor pagination.
 Use `has_many` and `belongs_to` to batch integer relationship keys in one

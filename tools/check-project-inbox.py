@@ -125,6 +125,37 @@ def check_inbox(exe, directory, env, backend):
         assert request("viewer", ACTION, {"board": 1, "record": 1, "revision": 2,
                                          "field1": "Denied", "category": "Support"})[0] == 403
 
+    print(f"{backend}: migrating Category to a scoped relationship", flush=True)
+    run(*example, "relate-categories", site, env=env)
+    run(exe, "migrate", site, env=env)
+    operation = sql("SELECT id FROM inbox_categories WHERE project_id = 1 AND name = 'Operations'")
+    private = sql("SELECT id FROM inbox_categories WHERE project_id = 2 AND name = 'General'")
+    assert operation and private and operation != private
+    assert sql("SELECT category_id FROM type_o_inbox WHERE id = 1") == operation
+    build()
+    assert not list((site / "dist").rglob("*.js"))
+    test_requests()
+    with AUTH["process"](f"{backend}-inbox-relationship", [exe, "serve", site, str(port)], directory, env, port):
+        page = request("editor", detail)[2]
+        assert b'<select id="category" name="category"' in page
+        assert f'<option value="{operation}" selected>Operations</option>'.encode() in page
+        assert f'<option value="{private}"'.encode() not in page
+        assert b"<dt>Category</dt><dd>Operations</dd>" in request("viewer", detail)[2]
+        status, _, rejected = request("editor", ACTION, {
+            "board": 1, "record": 1, "revision": 2, "field1": "Keep my draft", "category": private,
+        })
+        assert status == 422 and b"Select an available option." in rejected and b"Keep my draft" in rejected
+        assert sql("SELECT revision, category_id FROM type_o_inbox WHERE id = 1") == f"2|{operation}"
+        assert request("viewer", download)[2] == FILE
+        general = sql("SELECT id FROM inbox_categories WHERE project_id = 1 AND name = 'General'")
+        assert request("editor", ACTION, {"board": 1, "record": 1, "revision": 2,
+                                          "field1": "Review project brief", "category": general})[:2] == (303, detail)
+        assert b"<dt>Category</dt><dd>General</dd>" in request("viewer", detail)[2]
+    assert run(exe, "jobs", "work", site, "--once", env=env).strip().endswith(" completed")
+    assert sql("SELECT category FROM typeo_processed_inbox WHERE revision = 3") == "General"
+    assert "Rolled back" in run(exe, "rollback", site, env=env)
+    assert sql("SELECT category FROM type_o_inbox WHERE id = 1") == "General"
+
     print(f"{backend}: inbox roles, private upload, live migration, and old/new job payloads passed", flush=True)
     print(delta.rstrip(), flush=True)
 

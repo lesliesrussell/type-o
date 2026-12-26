@@ -110,6 +110,49 @@ pub fn editable_fields<T: Model>(model: T) -> Vec<type_o_model.ModelColumn> fail
     fields
 }
 
+pub struct ModelChoice {
+    id: i64,
+    label: str,
+}
+
+pub struct ModelChoices {
+    field: str,
+    options: Vec<ModelChoice>,
+}
+
+pub fn relationship_choices<T: Model>(db: Connection, model: T, scope: ModelFilter) -> Vec<ModelChoices> needs { Native } fails { Error } {
+    let choices: Vec<ModelChoices> = []
+    for column in editable_fields(model)? {
+        if column.belongs_to.is_empty() { continue }
+        let table = identifier(column.belongs_to)?
+        let label = identifier(column.display_column)?
+        let scope_column = identifier(scope.column)?
+        let parameter = placeholder(1)
+        let rows = query(db, "SELECT id, $label FROM $table WHERE $scope_column = $parameter AND id > 0 ORDER BY $label, id LIMIT 251", [scope.value.clone()])?
+        if rows.len() > 250 { fail Error { operation: "relationship select exceeds 250 choices", code: MISMATCH } }
+        let options: Vec<ModelChoice> = []
+        for row in rows {
+            options.push(ModelChoice { id: integer(row, 0)?, label: text(row, 1)? })
+        }
+        choices.push(ModelChoices { field: column.name.clone(), options })
+    }
+    choices
+}
+
+pub fn field_choices(choices: Vec<ModelChoices>, field: str) -> Vec<ModelChoice> {
+    for group in choices {
+        if group.field == field { return group.options.clone() }
+    }
+    []
+}
+
+pub fn choice_label(options: Vec<ModelChoice>, value: str) -> Option<str> {
+    for option in options {
+        if "${option.id}" == value { return .Some(option.label.clone()) }
+    }
+    .None
+}
+
 pub fn editable_contract<T: Model>(model: T, fields: str) -> str fails { Error } {
     if !fields.starts_with("[") || !fields.ends_with("]") {
         fail Error { operation: "invalid action field declaration", code: MISMATCH }
@@ -164,7 +207,7 @@ fn edited_value(column: type_o_model.ModelColumn, raw: str, existing: str, mut i
     existing.clone()
 }
 
-pub fn edit_record<T: Model + std.Json>(model: T, draft: Vec<type_o_model.DraftField>) -> Result<T, Vec<ModelIssue>> fails { Error } {
+pub fn edit_record<T: Model + std.Json>(model: T, draft: Vec<type_o_model.DraftField>, choices: Vec<ModelChoices> = []) -> Result<T, Vec<ModelIssue>> fails { Error } {
     let columns = columns_for(model)?
     let bytes = std.bytes.of_str(std.json.encode(model))
     let cursor = std.json.Cursor.new(bytes.view_of())
@@ -177,7 +220,14 @@ pub fn edit_record<T: Model + std.Json>(model: T, draft: Vec<type_o_model.DraftF
             _ => fail Error { operation: "read editable field", code: MISMATCH },
         }
         let value = if column.editable {
-            edited_value(column, draft_value(draft, column.form_name), existing, mut issues)
+            let raw = draft_value(draft, column.form_name)
+            let issue_count = issues.len()
+            let edited = edited_value(column, raw, existing, mut issues)
+            if !column.belongs_to.is_empty() && issues.len() == issue_count &&
+                choice_label(field_choices(choices, column.name), edited).is_none() {
+                issues.push(ModelIssue { field: column.name.clone(), message: "Select an available option." })
+            }
+            edited
         } else { existing }
         if json.len() > 1 { json.push(",") }
         let name = std.json.encode(column.name)
@@ -312,6 +362,8 @@ pub struct ModelOptions {
     label: str = "",
     max_bytes: i64 = 240,
     optional: bool = false,
+    belongs_to: str = "",
+    display_column: str = "name",
 }
 
 @derive(std.Json)
@@ -324,6 +376,8 @@ pub struct ModelColumn {
     label: str = "",
     max_bytes: u64 = 240,
     optional: bool = false,
+    belongs_to: str = "",
+    display_column: str = "name",
 }
 
 @derive(std.Json)
@@ -365,6 +419,11 @@ pub fn derive_model(schema: std.meta.Schema) -> std.meta.DerivePlan {
             if editable && (limit < 1 || limit > 8192) {
                 fail std.meta.Refused { field: field.name.clone(), reason: "Editable field max_bytes must be 1 through 8192" }
             }
+            let belongs_to = std.meta.attr_str(field.attrs, "belongs_to", "")?
+            let optional = std.meta.attr_bool(field.attrs, "optional")?
+            if !belongs_to.is_empty() && (!editable || optional || kind != "integer") {
+                fail std.meta.Refused { field: field.name.clone(), reason: "A belongs_to field must be a required editable i64" }
+            }
             columns.push(ModelColumn {
                 name: field.name.clone(),
                 kind,
@@ -373,7 +432,9 @@ pub fn derive_model(schema: std.meta.Schema) -> std.meta.DerivePlan {
                 form_name,
                 label,
                 max_bytes: if editable { limit.to_u64() } else { 240 },
-                optional: std.meta.attr_bool(field.attrs, "optional")?,
+                optional,
+                belongs_to,
+                display_column: std.meta.attr_str(field.attrs, "display_column", "name")?,
             })
         }
         if !key || columns.len() < 2 {

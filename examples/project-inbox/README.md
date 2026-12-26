@@ -76,3 +76,25 @@ Run `python3 tools/check-project-inbox.py` for the two-backend rehearsal. It
 runs both versions through request tests and release checks, uploads a file
 before the migration, downloads it afterward, and processes a queued job from
 each version.
+
+
+## Relate categories to projects
+
+After applying the scalar Category change, stop the app and worker and run:
+
+```sh
+python3 examples/project-inbox/inbox.py relate-categories "$demo"
+./type-o build "$demo"
+./type-o migrate "$demo"
+./type-o test "$demo"
+./type-o deploy --check "$demo"
+```
+
+The migration creates an `inbox_categories` table, adds General to each existing
+project, and links every entry to its project’s category of the same name.
+Insert additional choices into `inbox_categories(project_id, name)`. The native
+select shows only the authorized project’s categories. The saved job continues
+to carry the name at the time of the save. To roll back, stop the app and worker,
+run `./type-o rollback "$demo"`, then deploy the scalar Category version. The
+down migration copies current category names into the scalar field before
+dropping the relationship.

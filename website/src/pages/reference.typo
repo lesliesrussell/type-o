@@ -92,6 +92,13 @@ struct Issue &#123;
 &#125;</code></pre>
   <p>Inside a Blood action with a SQLite connection, call <code>insert_model(db, "issues", Issue &#123; project_id: 1, title: "Check keyboard access" &#125;)</code> in the <code>type_o_sqlite</code> namespace. SQLite assigns the ID and returns the saved model. <code>find_model(db, "issues", Issue &#123;&#125;, id, filters)</code> and <code>update_model(db, "issues", issue, filters)</code> return an optional model. Each <code>ModelFilter</code> matches a model column against a bound value. Immutable fields are set on insert and skipped by updates.</p>
   <p>Use <a href="../start/#generate-a-resource"><code>type-o generate resource</code></a> to generate a working model, action routes, forms, tests, and paired migrations from a field list.</p>
+  <h3 id="relationship-fields">Select a related record</h3>
+  <p>Declare the foreign key as a required editable <code>i64</code>. This example links a project resource to its project’s categories.</p>
+  <pre><code>@type_o_sqlite.Model(editable, belongs_to: "categories", label: "Category")
+category_id: i64 = 0,</code></pre>
+  <p>Use a migration to create <code>categories</code> with <code>id</code>, <code>project_id</code>, and <code>name</code>, add the foreign key, and backfill it for existing records. Use database constraints to enforce the same scope for writes outside Type-O. Ordinary resources use <code>owner</code> as their scope column.</p>
+  <p>The generated form renders a native select and preserves an available selection on validation errors. The server rejects IDs outside the resource’s scope, and read-only details display the related name. Use <code>type_o_postgres.Model</code> with PostgreSQL.</p>
+  <p><a href="../api/#relationship-fields">Relationship fields API</a></p>
   <h3 id="validate-models">Validate and save models</h3>
   <p>Declare a validator in Blood and pass it to <code>insert_validated</code> or <code>update_validated</code>. Use model field names so actions can associate issues with their form controls.</p>
   <pre><code>fn validate_issue(issue: Issue) -> Vec&lt;type_o_sqlite.ModelIssue&gt; &#123;

@@ -35,6 +35,8 @@ regressions.
   authorized downloads, and durable cleanup on both database adapters.
 - [x] Derive native resource forms, typed validation, draft recovery, and
   read-only details from editable Blood model fields.
+- [x] Derive native selects and read-only labels for scoped model relationships.
+  Verify an in-place Category migration and reject choices from another project.
 - [x] Share Blood application modules across HTTP actions, background workers,
   and tests so developers author each model, policy, and job payload once.
   - [x] Convert a generated project resource to shared definitions, including
