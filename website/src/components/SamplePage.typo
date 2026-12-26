@@ -1,5 +1,0 @@
----
-const title = "Field notes"
----
-<h2>{title}</h2>
-<p>A log from the trail.</p>

@@ -1,0 +1,137 @@
+---
+layout "../layouts/Docs.typo"
+const title = "API reference"
+const root = "../"
+---
+<div class="api-layout">
+  <aside class="api-nav">
+    <nav aria-label="API sections">
+      <a href="#cli">CLI</a>
+      <a href="#templates">Templates</a>
+      <a href="#actions">Routes and actions</a>
+      <a href="#browser">Browser bindings</a>
+      <a href="#database">Database API</a>
+      <a href="#deployment">Service configuration</a>
+    </nav>
+  </aside>
+  <article class="prose">
+    <h1>API reference</h1>
+    <p class="intro">Command syntax, template markup, Blood action contracts, browser bindings, and database operations.</p>
+
+    <section id="cli">
+      <h2>CLI</h2>
+      <p>The site directory defaults to <code>.</code>. The HTTP commands bind to loopback and default to port <code>4321</code>.</p>
+      <div class="api-table"><table>
+        <thead><tr><th scope="col">Command</th><th scope="col">Behavior</th></tr></thead>
+        <tbody>
+          <tr><td><code>new &lt;dir&gt; [starter]</code></td><td>Create a new directory from <code>fieldnote</code> (default), <code>waypoint</code>, <code>app</code>, <code>tracker</code>, or <code>tracker-postgres</code>.</td></tr>
+          <tr><td><code>build [site]</code></td><td>Compile pages, assets, actions, and Wasm packages into <code>dist/</code>.</td></tr>
+          <tr><td><code>check [site]</code></td><td>Check local links and assets in the generated site.</td></tr>
+          <tr><td><code>test [site]</code></td><td>Run the Blood tests in the site’s native action packages.</td></tr>
+          <tr><td><code>dev [site] [port]</code></td><td>Apply migrations, build, and rebuild when watched files change on a request.</td></tr>
+          <tr><td><code>preview [site] [port]</code></td><td>Serve the existing build for local inspection.</td></tr>
+          <tr><td><code>serve [site] [port]</code></td><td>Run a built app with its configured public origin and optional identity proxy.</td></tr>
+          <tr><td><code>migrate [site]</code></td><td>Apply ordered SQL migrations. SQLite uses <code>migrations/*.sql</code>. PostgreSQL uses <code>migrations/postgres/*.sql</code>.</td></tr>
+          <tr><td><code>report [site]</code></td><td>Use DuckDB to emit daily tracker activity counts per project as CSV.</td></tr>
+          <tr><td><code>help</code>, <code>--version</code></td><td>Print usage or the CLI version.</td></tr>
+        </tbody>
+      </table></div>
+    </section>
+
+    <section id="templates">
+      <h2>Templates and site files</h2>
+      <dl>
+        <dt><code>src/pages/</code></dt><dd><code>.typo</code> and Markdown files become routes. Both <code>guide.typo</code> and <code>guide/index.typo</code> target <code>/guide/</code>.</dd>
+        <dt>Template frontmatter</dt><dd>Between <code>---</code> delimiters, declare <code>layout "../layouts/Site.typo"</code>, <code>import Card from "../components/Card.typo"</code>, or <code>const title = "Issue tracker"</code>.</dd>
+        <dt>Values and slots</dt><dd><code>&#123;title&#125;</code> interpolates escaped text. Component attributes pass string props. Use <code>&lt;slot /&gt;</code> for the default body and <code>&lt;fill name="summary"&gt;</code> for a named slot.</dd>
+        <dt>Control flow</dt><dd>Use <code>&lt;if name="featured"&gt;</code> for conditional content and <code>&lt;each in="entries" as="entry"&gt;</code> to render a collection.</dd>
+        <dt><code>src/content/</code>, <code>src/collections/</code></dt><dd>Collection entries supply <code>title</code>, <code>date</code>, <code>summary</code>, <code>url</code>, and <code>tags</code>. Collection index templates receive pagination, topic, and feed information.</dd>
+        <dt><code>public/</code>, <code>assets.json</code>, <code>site.url</code></dt><dd>Copy files through to the build, configure fingerprinted or responsive assets, and set the public origin for HTTP serving and RSS feeds.</dd>
+      </dl>
+      <p><a href="../reference/">Template and model guides</a></p>
+    </section>
+
+    <section id="actions">
+      <h2>Routes and actions</h2>
+      <p>Put native packages in <code>src/actions/&lt;slug&gt;/</code>. Forms submit URL-encoded fields to <code>POST /_actions/&lt;slug&gt;</code>. A package without a contract receives raw form data on stdin and returns HTML. To receive typed JSON, define <code>action.json</code> or export a Blood declaration from <code>action_contract.blood</code>.</p>
+      <h3>Action contract</h3>
+      <div class="api-table"><table>
+        <thead><tr><th scope="col">Field</th><th scope="col">Meaning</th></tr></thead>
+        <tbody>
+          <tr><td><code>page</code>, <code>pages</code></td><td>Mount GET routes, such as <code>/projects/[id]/</code>. A route placeholder must match a field marked <code>path</code>.</td></tr>
+          <tr><td><code>response</code></td><td><code>html</code> (default) or <code>page</code> for a typed JSON response.</td></tr>
+          <tr><td><code>execution</code></td><td><code>serial</code> (default), <code>parallel</code>, or <code>worker</code>. Workers require <code>page</code> and exchange one request and one response per line.</td></tr>
+          <tr><td><code>fragments</code>, <code>live_queries</code></td><td>Enable live patches for page responses and opt declared GET routes into live queries.</td></tr>
+          <tr><td><code>authenticated</code>, <code>trace</code></td><td>Request verified <code>actor</code> or <code>request_id</code> context.</td></tr>
+          <tr><td><code>fields</code></td><td>Declare <code>name</code>, <code>type</code> (<code>text</code> or <code>u64</code>), <code>required</code>, <code>query</code>, <code>path</code>, and <code>max_bytes</code> (default 8192). GET inputs must be declared as query or path fields.</td></tr>
+        </tbody>
+      </table></div>
+      <p>Blood starters derive fields with <code>@derive(std.Json, type_o_forms.Fields)</code>. Set options with <code>@type_o_forms.Fields(...)</code>. Use <code>context</code> for server-supplied fields such as <code>actor</code>, <code>live</code>, <code>read</code>, or <code>request_id</code>, and <code>binding</code> for a stable HTML form binding. The declaration calls <code>input.fields_json()</code> and supplies it to <code>type_o_forms.Contract</code>.</p>
+      <h3>Page response</h3>
+      <div class="api-table"><table>
+        <thead><tr><th scope="col">Field</th><th scope="col">Meaning</th></tr></thead>
+        <tbody>
+          <tr><td><code>status</code>, <code>html</code></td><td>Status defaults to 200. Also supports 201, 400, 403, 404, 409, and 422. Live fragment requests can return 204 to preserve the page.</td></tr>
+          <tr><td><code>issue</code></td><td>Optional validation error with <code>field</code> and <code>message</code> for live 422 responses.</td></tr>
+          <tr><td><code>patches</code></td><td>Optional array of <code>id</code>, <code>mode</code>, and <code>html</code> entries. Modes are <code>replace</code>, <code>prepend</code>, and <code>append</code>.</td></tr>
+          <tr><td><code>reset</code></td><td>Request a form reset after successful patches if the draft still matches the submitted fields.</td></tr>
+        </tbody>
+      </table></div>
+      <p>Return full HTML for a normal navigation or form submission. If your app serves a protected route, use <code>actor</code> for application permissions.</p>
+    </section>
+
+    <section id="browser">
+      <h2>Browser bindings</h2>
+      <p>Add <code>&lt;!-- type-o:live --&gt;</code> to opt into the generated loader. Use unique IDs on live regions and patch targets.</p>
+      <h3>Live HTML</h3>
+      <div class="api-table"><table>
+        <thead><tr><th scope="col">Attribute</th><th scope="col">Behavior</th></tr></thead>
+        <tbody>
+          <tr><td><code>data-live-region</code></td><td>Mark the region that receives updates.</td></tr>
+          <tr><td><code>data-live-form</code>, <code>data-live-get</code></td><td>Enhance a same-origin GET or POST form or a GET link.</td></tr>
+          <tr><td><code>data-live-search</code>, <code>data-live-error</code></td><td>Submit search as the user types and show inline errors for a named field.</td></tr>
+          <tr><td><code>data-live-focus</code>, <code>data-live-preserve</code>, <code>data-live-status</code></td><td>Provide a focus target, a named control whose draft survives updates, and a status element.</td></tr>
+          <tr><td><code>data-live-interval</code>, <code>data-live-refresh</code></td><td>Set a refresh interval of at least 5000 ms and supply the GET URL on an anchor.</td></tr>
+          <tr><td><code>data-live-channel</code>, <code>data-live-notify</code></td><td>Subscribe a region to a named channel and notify listening tabs after successful mutations.</td></tr>
+          <tr><td><code>data-live-drag</code>, <code>data-live-drop</code>, <code>data-live-value</code></td><td>Mark a drag handle and assign a form field and value at its drop target. Provide a native form control for the same action.</td></tr>
+        </tbody>
+      </table></div>
+      <h3>Blood Wasm</h3>
+      <p>Each <code>data-island="package"</code> creates an instance from <code>src/islands/package/</code>. A counter uses <code>data-island-value</code> and buttons with <code>data-island-call</code> and <code>data-island-arg</code>. Its export receives two <code>u32</code> arguments and returns the new <code>u32</code> value.</p>
+      <p>For a reactive island, add <code>data-island-reactive</code>. <code>data-island-input</code> sends text events, and <code>data-island-submit</code> names form events. A submit button can override the event with <code>data-island-event</code>.</p>
+      <p>Export <code>island_dispatch</code> and Wasm memory. The loader sends UTF-8 JSON with <code>kind</code>, <code>value</code>, <code>id</code>, and previous <code>state</code>. The first <code>mount</code> event omits state. Return UTF-8 JSON with <code>state</code>, <code>rows</code>, and <code>message</code> through the <code>island_render</code> import.</p>
+      <p>Render rows with <code>data-island-list</code> and a single-root <code>template data-island-row</code>. Each row needs a stable numeric <code>id</code>. Bind fields with <code>data-island-text</code>, <code>data-island-field</code>, <code>data-island-show-if</code>, or <code>data-island-hide-if</code>. Announce changes through <code>data-island-status</code>.</p>
+    </section>
+
+    <section id="database">
+      <h2>Database API</h2>
+      <p>The SQLite starters include <code>type_o_sqlite</code>. The PostgreSQL tracker includes <code>type_o_postgres</code>. Action code provides the adapter’s <code>Native</code> service. Connection values are linear and <code>close(move db)</code> consumes them.</p>
+      <div class="api-table"><table>
+        <thead><tr><th scope="col">Operation</th><th scope="col">Behavior</th></tr></thead>
+        <tbody>
+          <tr><td><code>open(path, create = false)</code></td><td>Open SQLite. The PostgreSQL adapter uses <code>open()</code> with libpq configuration.</td></tr>
+          <tr><td><code>execute(db, sql, values = [])</code></td><td>Run a bound statement that returns no result columns.</td></tr>
+          <tr><td><code>query(db, sql, values = [])</code></td><td>Return <code>Vec&lt;Row&gt;</code>. Read an <code>i64</code> with <code>integer(row, index)</code> or a <code>str</code> with <code>text(row, index)</code>. Indices start at zero.</td></tr>
+          <tr><td><code>transaction(db, body)</code></td><td>Run a callback returning <code>Result&lt;T, Error&gt;</code>. Commit on success and roll back on failure.</td></tr>
+          <tr><td><code>insert_model(db, table, model)</code></td><td>Insert model fields and return the saved record with its generated ID.</td></tr>
+          <tr><td><code>find_model(db, table, model, id, filters = [])</code></td><td>Return <code>Option&lt;T&gt;</code> for the given ID and optional equality filters.</td></tr>
+          <tr><td><code>update_model(db, table, model, filters = [])</code></td><td>Update mutable fields for the record’s ID and filters. Return <code>.None</code> when no record matches.</td></tr>
+        </tbody>
+      </table></div>
+      <p>Use bound <code>Value</code> parameters. Write SQLite placeholders as <code>?</code> or use sequential <code>$1</code>, <code>$2</code> for shared statements. PostgreSQL uses numbered placeholders. Model structs derive <code>std.Json</code> and the adapter’s <code>Model</code>, declare <code>id: i64</code>, and use matching column names with non-null <code>i64</code> or <code>str</code> values. Use <code>ModelFilter &#123; column, value &#125;</code> to apply an additional constraint such as project ID or revision.</p>
+      <p><a href="../reference/#sqlite-models">Model example</a> · <a href="../deploy/#duckdb-reports">DuckDB reporting</a></p>
+    </section>
+
+    <section id="deployment">
+      <h2>Service configuration</h2>
+      <dl>
+        <dt><code>site.url</code></dt><dd>Public HTTP or HTTPS origin used by <code>serve</code> to verify form origins.</dd>
+        <dt><code>TYPE_O_AUTH_KEY</code></dt><dd>Shared service secret of at least 32 characters for the trusted identity proxy and type-o. The proxy supplies the verified <code>X-Type-O-Actor</code> and <code>X-Type-O-Proxy-Key</code> headers.</dd>
+        <dt><code>TYPE_O_HOST</code>, <code>TYPE_O_UPSTREAM</code>, <code>TYPE_O_AUTH_UPSTREAM</code>, <code>TYPE_O_AUTH_URI</code></dt><dd>Configure the supplied authenticated Caddy proxy and its gateway’s authorization endpoint.</dd>
+        <dt><code>PGDATABASE</code>, libpq settings, <code>TYPE_O_LIBPQ</code></dt><dd>Select the PostgreSQL database and connection settings. Set the optional library path if libpq is outside the system search path.</dd>
+        <dt><code>BLOOD_WASM_LD</code></dt><dd>Optional absolute path to the WebAssembly linker when it is outside <code>PATH</code>.</dd>
+      </dl>
+      <p><a href="../deploy/">Deployment guide</a></p>
+    </section>
+  </article>
+</div>

@@ -5,10 +5,8 @@ const root = "../"
 ---
 <article class="prose">
   <h1>Deploy.</h1>
-  <p class="intro">Ship a folder of static files, or run the Blood HTTP server when a site needs form actions.</p>
-  <h2>Static hosting</h2>
-  <p>Build and check the site, then publish the contents of <code>dist/</code>. Keep <code>.type-o-actions/</code> private. For a project site on GitHub Pages, use relative links and asset paths so the site works under its repository path. Include <code>.nojekyll</code> when publishing a prebuilt folder from a branch.</p>
-  <h2>Blood form actions</h2>
+  <p class="intro">Deploy Blood apps behind a reverse proxy, configure identity, and manage database releases.</p>
+  <h2>Run a Blood app</h2>
   <p>Place a native Blood package in <code>src/actions/&lt;name&gt;/</code>. The handler reads URL-encoded form data from stdin and writes HTML to stdout. Configure <code>site.url</code> with your public origin and run <code>type-o serve my-site 4321</code> behind an HTTPS reverse proxy. The repository includes a Caddy configuration.</p>
   <h2>Request logs</h2>
   <p><code>type-o serve</code> emits JSON request logs on stderr and returns an <code>X-Request-Id</code> header. Logs report the matched action, response status, timing, and failure category. The included Caddy configurations omit request URLs and headers from their access logs while retaining the response request ID.</p>
@@ -76,6 +74,8 @@ duckdb -c "COPY (SELECT * FROM read_csv_auto('activity.csv')) TO 'activity.parqu
   <p>Opt in with <code>data-island-reactive</code> on a <code>data-island</code> and include the shared loader. A control with <code>data-island-input</code> sends its event name and text as the user types. A form with <code>data-island-submit</code> sends its event name and the field named <code>value</code>. A submit button can override the event with <code>data-island-event</code>.</p>
   <p>The loader sends a UTF-8 JSON object with <code>kind</code>, <code>value</code>, <code>id</code>, and the previous <code>state</code> to the Wasm export <code>island_dispatch</code>. The first event is <code>mount</code> and omits state. Return UTF-8 JSON through the <code>island_render</code> import with <code>state</code>, <code>rows</code>, and <code>message</code>. Export Wasm memory for the byte buffers. The repository's <code>src/islands/issues/</code> package shows the Blood implementation.</p>
   <p>Use <code>data-island-list</code> for the list and a <code>template data-island-row</code> with one root per row. Each row needs a stable numeric <code>id</code>. Use <code>data-island-text</code> for text and <code>data-island-field</code> for input values. Boolean fields can drive <code>data-island-show-if</code> or <code>data-island-hide-if</code>. Put <code>data-island-status</code> on a status element for announcements. The loader restores focus to a surviving control or moves it to the filter when the focused row disappears.</p>
+  <h2>Static hosting</h2>
+  <p>For a static site, build and check it, then publish the contents of <code>dist/</code>. Keep <code>.type-o-actions/</code> private. Use relative links and assets on GitHub Pages, and include <code>.nojekyll</code> when publishing a prebuilt folder from a branch.</p>
   <h2>This documentation site</h2>
   <p>These pages are built from <code>website/</code> with type-o. The generated files are in <code>docs/</code>, ready for GitHub Pages branch publishing.</p>
   <a href="https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site">GitHub Pages publishing guide ↗</a>

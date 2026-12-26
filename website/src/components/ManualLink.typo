@@ -1,4 +1,0 @@
-<a class="manual-link" href="{href}">
-  <h3>{title}<span aria-hidden="true">↗</span></h3>
-  <slot />
-</a>

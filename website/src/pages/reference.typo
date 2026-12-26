@@ -1,11 +1,11 @@
 ---
 layout "../layouts/Docs.typo"
-const title = "Reference"
+const title = "Template and model guides"
 const root = "../"
 ---
 <article class="prose">
-  <h1>Reference.</h1>
-  <p class="intro">File-based routes, reusable templates, and content you can keep in Git.</p>
+  <h1>Template and model guides</h1>
+  <p class="intro">Work with routes, templates, assets, and database models. See the <a href="../api/">API reference</a> for command syntax and contracts.</p>
   <h2>Pages and layouts</h2>
   <p>Put <code>.typo</code> or <code>.md</code> files in <code>src/pages/</code>. The page <code>guide.typo</code> builds to <code>dist/guide/index.html</code>. A layout inserts the page body at <code>&lt;slot /&gt;</code>.</p>
   <pre><code>---

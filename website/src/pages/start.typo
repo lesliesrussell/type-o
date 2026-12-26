@@ -5,11 +5,12 @@ const root = "../"
 ---
 <article class="prose">
   <h1>Get started.</h1>
-  <p class="intro">Build the standalone CLI with the Blood toolchain, then scaffold a site.</p>
+  <p class="intro">Build the CLI with Blood and start with Notebook, a working app with SQLite and typed form actions.</p>
   <h2>Build and run</h2>
   <pre><code>blood build --release -o type-o
-./type-o new my-site fieldnote
-./type-o dev my-site</code></pre>
+./type-o new notebook app
+./type-o dev notebook</code></pre>
+  <p>Notebook needs the SQLite library and the <code>sqlite3</code> command.</p>
   <p>Open <code>http://127.0.0.1:4321/</code>. Reload after editing a source file and <code>dev</code> rebuilds when needed. If a rebuild fails, it keeps serving the last successful output.</p>
   <h2>Choose a starter</h2>
   <dl>
@@ -24,5 +25,5 @@ const root = "../"
 ./type-o check my-site
 ./type-o preview my-site</code></pre>
   <p><code>build</code> writes to <code>dist/</code>. <code>check</code> reports missing local links and asset references in the emitted HTML. <code>preview</code> serves the existing build.</p>
-  <a class="text-next" href="../reference/">Read the reference ↗</a>
+  <a class="text-next" href="../api/">Read the API reference ↗</a>
 </article>

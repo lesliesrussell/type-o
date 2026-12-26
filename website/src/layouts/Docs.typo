@@ -3,8 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Build static sites with type-o, a Blood-native web framework with an optional WebAssembly island loader.">
+  <meta name="description" content="Type-o is a full-stack web framework for Blood with typed routes, live forms, WebAssembly islands, and database models.">
   <title>{title} · type-o</title>
+  <link rel="icon" href="{root}favicon.png" type="image/png">
   <link rel="stylesheet" href="{root}manual.css">
 </head>
 <body>
@@ -12,12 +13,14 @@
   <header class="mast frame">
     <a class="brand" href="{root}"><span class="brand-mark" aria-hidden="true"></span>type-o</a>
     <nav aria-label="Main">
-      <a href="{root}start/">get started <span aria-hidden="true">↗</span></a>
-      <a href="{root}reference/">reference <span aria-hidden="true">↗</span></a>
-      <a href="{root}deploy/">deploy <span aria-hidden="true">↗</span></a>
+      <a href="{root}start/">Get started</a>
+      <a href="{root}reference/">Guides</a>
+      <a href="{root}api/">API reference</a>
+      <a href="{root}deploy/">Deploy</a>
+      <a href="https://github.com/lesliesrussell/type-o">GitHub <span aria-hidden="true">↗</span></a>
     </nav>
   </header>
   <main class="frame" id="main"><slot /></main>
-  <footer class="foot frame"><p>built with type-o / <a href="https://blood-lang.org/">Blood ↗</a></p><p>zero JavaScript by default</p></footer>
+  <footer class="foot frame"><p>type-o · Built with <a href="https://blood-lang.org/">Blood</a></p><a href="https://github.com/lesliesrussell/type-o">Source on GitHub <span aria-hidden="true">↗</span></a></footer>
 </body>
 </html>

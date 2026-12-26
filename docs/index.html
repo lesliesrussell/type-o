@@ -3,8 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Build static sites with type-o, a Blood-native web framework with an optional WebAssembly island loader.">
-  <title>Build sites in Blood · type-o</title>
+  <meta name="description" content="Type-o is a full-stack web framework for Blood with typed routes, live forms, WebAssembly islands, and database models.">
+  <title>The full-stack web framework for Blood · type-o</title>
+  <link rel="icon" href="./favicon.png" type="image/png">
   <link rel="stylesheet" href="./manual.css">
 </head>
 <body>
@@ -12,77 +13,61 @@
   <header class="mast frame">
     <a class="brand" href="./"><span class="brand-mark" aria-hidden="true"></span>type-o</a>
     <nav aria-label="Main">
-      <a href="./start/">get started <span aria-hidden="true">↗</span></a>
-      <a href="./reference/">reference <span aria-hidden="true">↗</span></a>
-      <a href="./deploy/">deploy <span aria-hidden="true">↗</span></a>
+      <a href="./start/">Get started</a>
+      <a href="./reference/">Guides</a>
+      <a href="./api/">API reference</a>
+      <a href="./deploy/">Deploy</a>
+      <a href="https://github.com/lesliesrussell/type-o">GitHub <span aria-hidden="true">↗</span></a>
     </nav>
   </header>
-  <main class="frame" id="main"><section class="intro-block" aria-labelledby="title">
-  <h1 id="title">A <mark>static site generator</mark> written in Blood.</h1>
-  <p>Write pages in <code>.typo</code> or Markdown. Compile Blood to <mark>WebAssembly</mark> or handle HTML forms on a native server.<br>Pages use <mark>zero JavaScript by default</mark>. Interactive pages can use a generated browser loader. App authors write Blood, HTML, and CSS.</p>
-  <fieldset class="quickstart">
-    <legend class="visually-hidden">Choose a starter</legend>
-    <input type="radio" name="starter" id="mode-fieldnote" checked>
-    <input type="radio" name="starter" id="mode-waypoint">
-    <div class="quick-tabs">
-      <label for="mode-fieldnote">Fieldnote</label>
-      <label for="mode-waypoint">Waypoint</label>
+  <main class="frame" id="main"><section class="hero" aria-labelledby="title">
+  <div class="hero-copy">
+    <p class="eyebrow">The web framework for Blood</p>
+    <h1 id="title">Build the whole app.</h1>
+    <p class="hero-description">Write routes, form actions, and database models in Blood. Use HTML and CSS for the interface. Type-o generates the browser glue for live updates and WebAssembly islands.</p>
+    <div class="hero-links">
+      <a class="button primary" href="./start/">Start building <span aria-hidden="true">↗</span></a>
+      <a class="button" href="./api/">API reference</a>
     </div>
-    <div class="quick-panels">
-      <pre class="fieldnote"><code><span>blood</span> build --release -o type-o
-<span>./type-o</span> new my-site fieldnote
-<span>./type-o</span> dev my-site</code></pre>
-      <pre class="waypoint"><code><span>blood</span> build --release -o type-o
-<span>./type-o</span> new my-journal waypoint
-<span>./type-o</span> dev my-journal</code></pre>
-    </div>
-  </fieldset>
-  <a class="accent-link" href="./start/">installation and first build ↗</a>
-</section>
-<section class="bench" aria-labelledby="bench-title">
-  <div class="bench-lead">
-    <h2 id="bench-title">From source to site</h2>
-    <p>The build turns this template into the preview below.</p>
-    <a href="./reference/">template reference ↗</a>
   </div>
-  <figure class="surface source">
-    <figcaption><span>source</span><span>index.typo</span></figcaption>
-    <pre><code><span>---</span>
-const title = <b>"Field notes"</b>
-<span>---</span>
-&lt;h2&gt;&#123;title&#125;&lt;/h2&gt;
-&lt;p&gt;A log from the trail.&lt;/p&gt;</code></pre>
-  </figure>
-  <figure class="surface result">
-    <figcaption><span>rendered</span><span>dist/index.html</span></figcaption>
-    <div class="sample-page">
-      <h2>Field notes</h2>
-<p>A log from the trail.</p>
-
-    </div>
-  </figure>
+  <aside class="launch-card" aria-labelledby="launch-title">
+    <div class="launch-top"><span class="prompt-mark" aria-hidden="true">⌘</span><h2 id="launch-title">Scaffold an app</h2></div>
+    <pre><code><span class="command">blood</span> build --release -o type-o
+<span class="command">./type-o</span> new notebook app
+<span class="command">./type-o</span> dev notebook</code></pre>
+    <p>Notebook comes with SQLite, typed forms, search, and a persistent Blood worker.</p>
+  </aside>
 </section>
-<section class="manual" aria-labelledby="manual">
-  <h2 id="manual">Documentation</h2>
-  <div class="manual-grid">
-    <a class="manual-link" href="./start/">
-  <h3>Get started<span aria-hidden="true">↗</span></h3>
-  <p>Build the CLI, pick a starter, and preview your first page.</p>
-</a>
 
-    <a class="manual-link" href="./reference/">
-  <h3>Reference<span aria-hidden="true">↗</span></h3>
-  <p>Layouts, components, collections, and fingerprinted assets.</p>
-</a>
-
-    <a class="manual-link" href="./deploy/">
-  <h3>Deploy<span aria-hidden="true">↗</span></h3>
-  <p>Static hosting, native Blood apps, and authenticated team apps.</p>
-</a>
-
+<section class="capabilities" aria-labelledby="stack-title">
+  <h2 id="stack-title">One framework, from routes to runtime.</h2>
+  <div class="capability-grid">
+    <article><h3>Routes and views</h3><p>Build static pages from templates or serve requests through typed Blood routes and form actions.</p><a href="./api/#actions">Action contracts <span aria-hidden="true">↗</span></a></article>
+    <article><h3>Models and migrations</h3><p>Map Blood structs to SQLite or PostgreSQL. Use transactions for writes and DuckDB for activity reports.</p><a href="./api/#database">Database API <span aria-hidden="true">↗</span></a></article>
+    <article><h3>Browser interactions</h3><p>Update a page from a form response, or run local interaction logic in Blood WebAssembly.</p><a href="./api/#browser">Browser bindings <span aria-hidden="true">↗</span></a></article>
   </div>
+</section>
+
+<section class="tracker-panel" aria-labelledby="tracker-title">
+  <div>
+    <p class="eyebrow">Reference application</p>
+    <h2 id="tracker-title">The team issue tracker.</h2>
+    <p>Sign in through an identity gateway, create an issue, and edit it from two sessions. Project roles control access. Revision checks stop a stale save from overwriting someone else’s work.</p>
+    <a href="./deploy/#team-tracker">Deploy the tracker <span aria-hidden="true">↗</span></a>
+  </div>
+  <dl class="tracker-details">
+    <div><dt>Application data</dt><dd>SQLite or PostgreSQL</dd></div>
+    <div><dt>Identity gateway</dt><dd>Caddy and Authelia</dd></div>
+    <div><dt>Issue activity</dt><dd>Live lists and DuckDB reports</dd></div>
+  </dl>
+</section>
+
+<section class="project-status" aria-labelledby="status-title">
+  <h2 id="status-title">An early full-stack framework.</h2>
+  <p>Type-o is aimed at the same kind of work as Rails. Both type-o and Blood are young, and the framework has a smaller ecosystem and less production mileage. The tracker is a concrete example of what you can build and test today.</p>
+  <a href="https://github.com/lesliesrussell/type-o/blob/main/ROADMAP.md">View the roadmap <span aria-hidden="true">↗</span></a>
 </section>
 </main>
-  <footer class="foot frame"><p>built with type-o / <a href="https://blood-lang.org/">Blood ↗</a></p><p>zero JavaScript by default</p></footer>
+  <footer class="foot frame"><p>type-o · Built with <a href="https://blood-lang.org/">Blood</a></p><a href="https://github.com/lesliesrussell/type-o">Source on GitHub <span aria-hidden="true">↗</span></a></footer>
 </body>
 </html>

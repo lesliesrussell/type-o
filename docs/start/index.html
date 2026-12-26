@@ -3,8 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Build static sites with type-o, a Blood-native web framework with an optional WebAssembly island loader.">
+  <meta name="description" content="Type-o is a full-stack web framework for Blood with typed routes, live forms, WebAssembly islands, and database models.">
   <title>Get started · type-o</title>
+  <link rel="icon" href="../favicon.png" type="image/png">
   <link rel="stylesheet" href="../manual.css">
 </head>
 <body>
@@ -12,18 +13,21 @@
   <header class="mast frame">
     <a class="brand" href="../"><span class="brand-mark" aria-hidden="true"></span>type-o</a>
     <nav aria-label="Main">
-      <a href="../start/">get started <span aria-hidden="true">↗</span></a>
-      <a href="../reference/">reference <span aria-hidden="true">↗</span></a>
-      <a href="../deploy/">deploy <span aria-hidden="true">↗</span></a>
+      <a href="../start/">Get started</a>
+      <a href="../reference/">Guides</a>
+      <a href="../api/">API reference</a>
+      <a href="../deploy/">Deploy</a>
+      <a href="https://github.com/lesliesrussell/type-o">GitHub <span aria-hidden="true">↗</span></a>
     </nav>
   </header>
   <main class="frame" id="main"><article class="prose">
   <h1>Get started.</h1>
-  <p class="intro">Build the standalone CLI with the Blood toolchain, then scaffold a site.</p>
+  <p class="intro">Build the CLI with Blood and start with Notebook, a working app with SQLite and typed form actions.</p>
   <h2>Build and run</h2>
   <pre><code>blood build --release -o type-o
-./type-o new my-site fieldnote
-./type-o dev my-site</code></pre>
+./type-o new notebook app
+./type-o dev notebook</code></pre>
+  <p>Notebook needs the SQLite library and the <code>sqlite3</code> command.</p>
   <p>Open <code>http://127.0.0.1:4321/</code>. Reload after editing a source file and <code>dev</code> rebuilds when needed. If a rebuild fails, it keeps serving the last successful output.</p>
   <h2>Choose a starter</h2>
   <dl>
@@ -38,9 +42,9 @@
 ./type-o check my-site
 ./type-o preview my-site</code></pre>
   <p><code>build</code> writes to <code>dist/</code>. <code>check</code> reports missing local links and asset references in the emitted HTML. <code>preview</code> serves the existing build.</p>
-  <a class="text-next" href="../reference/">Read the reference ↗</a>
+  <a class="text-next" href="../api/">Read the API reference ↗</a>
 </article>
 </main>
-  <footer class="foot frame"><p>built with type-o / <a href="https://blood-lang.org/">Blood ↗</a></p><p>zero JavaScript by default</p></footer>
+  <footer class="foot frame"><p>type-o · Built with <a href="https://blood-lang.org/">Blood</a></p><a href="https://github.com/lesliesrussell/type-o">Source on GitHub <span aria-hidden="true">↗</span></a></footer>
 </body>
 </html>

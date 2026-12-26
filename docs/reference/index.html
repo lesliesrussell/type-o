@@ -3,8 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Build static sites with type-o, a Blood-native web framework with an optional WebAssembly island loader.">
-  <title>Reference · type-o</title>
+  <meta name="description" content="Type-o is a full-stack web framework for Blood with typed routes, live forms, WebAssembly islands, and database models.">
+  <title>Template and model guides · type-o</title>
+  <link rel="icon" href="../favicon.png" type="image/png">
   <link rel="stylesheet" href="../manual.css">
 </head>
 <body>
@@ -12,21 +13,23 @@
   <header class="mast frame">
     <a class="brand" href="../"><span class="brand-mark" aria-hidden="true"></span>type-o</a>
     <nav aria-label="Main">
-      <a href="../start/">get started <span aria-hidden="true">↗</span></a>
-      <a href="../reference/">reference <span aria-hidden="true">↗</span></a>
-      <a href="../deploy/">deploy <span aria-hidden="true">↗</span></a>
+      <a href="../start/">Get started</a>
+      <a href="../reference/">Guides</a>
+      <a href="../api/">API reference</a>
+      <a href="../deploy/">Deploy</a>
+      <a href="https://github.com/lesliesrussell/type-o">GitHub <span aria-hidden="true">↗</span></a>
     </nav>
   </header>
   <main class="frame" id="main"><article class="prose">
-  <h1>Reference.</h1>
-  <p class="intro">File-based routes, reusable templates, and content you can keep in Git.</p>
+  <h1>Template and model guides</h1>
+  <p class="intro">Work with routes, templates, assets, and database models. See the <a href="../api/">API reference</a> for command syntax and contracts.</p>
   <h2>Pages and layouts</h2>
   <p>Put <code>.typo</code> or <code>.md</code> files in <code>src/pages/</code>. The page <code>guide.typo</code> builds to <code>dist/guide/index.html</code>. A layout inserts the page body at <code>&lt;slot /&gt;</code>.</p>
   <pre><code>---
 layout "../layouts/Site.typo"
 const title = "Trail notes"
 ---
-&lt;h1&gt;Reference&lt;/h1&gt;</code></pre>
+&lt;h1&gt;Template and model guides&lt;/h1&gt;</code></pre>
   <h2>Components</h2>
   <p>Import a <code>.typo</code> component in frontmatter. Attributes pass string props, paired tags pass a default slot, and <code>&lt;fill name="summary"&gt;</code> supplies a named slot. <code>&lt;if&gt;</code> and <code>&lt;each&gt;</code> handle conditional and repeated content at build time.</p>
   <h2>Collections</h2>
@@ -49,6 +52,6 @@ struct Issue &#123;
   <a class="text-next" href="../deploy/">Read the deployment guide ↗</a>
 </article>
 </main>
-  <footer class="foot frame"><p>built with type-o / <a href="https://blood-lang.org/">Blood ↗</a></p><p>zero JavaScript by default</p></footer>
+  <footer class="foot frame"><p>type-o · Built with <a href="https://blood-lang.org/">Blood</a></p><a href="https://github.com/lesliesrussell/type-o">Source on GitHub <span aria-hidden="true">↗</span></a></footer>
 </body>
 </html>

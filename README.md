@@ -1,15 +1,13 @@
 # type-o
 
-A Blood-first web framework with a static site generator written in Blood.
-The project takes inspiration from Astro's static pages and interactive islands.
-App authors write application logic in Blood. Pages can opt into a
-framework-provided JavaScript loader that connects browser controls to Blood
-WebAssembly or enhances native Blood form actions. Pages that omit the loader
-run zero JavaScript.
+Type-o is an early full-stack web framework for Blood. It combines typed routes
+and form actions, live HTML and WebAssembly islands, and database models for
+SQLite and PostgreSQL. App authors write Blood, HTML, and CSS. Type-o generates
+the browser glue for interactive pages, and static pages can run without scripts.
 
 ## Project documentation
 
-The [public documentation](https://lesliesrussell.github.io/type-o/) is built with type-o. Edit the [site sources](website/)
+The [public docs](https://lesliesrussell.github.io/type-o/) and [API reference](https://lesliesrussell.github.io/type-o/api/) are built with type-o. Edit the [site sources](website/)
 and regenerate the [GitHub Pages output](docs/) from the repository root:
 
 ```sh
