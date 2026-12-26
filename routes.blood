@@ -1,0 +1,117 @@
+namespace type_o
+
+@derive(std.Json)
+struct RouteRecord {
+    path: str,
+    methods: Vec<str>,
+    kind: str,
+    handler: str,
+    name: str = "",
+    execution: str = "",
+    authenticated: bool = false,
+    shadowed_by: str = "",
+}
+
+fn route_segment(segment: str) -> str {
+    let encoded = ""
+    std.enc.push_percent(mut encoded, segment, .Component)
+    encoded
+}
+
+fn static_routes(root: str, folder: str, prefix: str, pages: Vec<ActionPage>, mut routes: Vec<RouteRecord>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for entry in std.sys.Fs.list(folder)? {
+        if entry.name.starts_with(".") { continue }
+        let file = std.path.join(folder, entry.name)
+        let segment = route_segment(entry.name)
+        if entry.kind == std.sys.FileKind.Dir {
+            static_routes(root, file, "$prefix$segment/", pages, mut routes)?
+        } else if entry.kind == std.sys.FileKind.File && std.text.ascii_lower_str(entry.name).ends_with(".html") {
+            let path = if entry.name == "index.html" { prefix.clone() } else { "$prefix$segment" }
+            let decoded = try { request_path(path)? } catch { std.Malformed { .. } => continue }
+            if static_file(root, decoded)?.is_none() { continue }
+            let shadowed = if resolve_action_page(pages, path) is .Some(matched) { matched.page.path.clone() } else { "" }
+            routes.push(RouteRecord {
+                path, methods: ["GET", "HEAD"], kind: "static",
+                handler: "$prefix$segment", shadowed_by: shadowed,
+            })
+        }
+    }
+}
+
+fn compiled_action_routes(directory: str, pages: Vec<ActionPage>, mut routes: Vec<RouteRecord>) needs { std.sys.Fs } fails { BuildError, std.sys.IoError } {
+    for entry in std.sys.Fs.list(directory)? {
+        if entry.kind != std.sys.FileKind.File { continue }
+        let name = if std.os.target() is .Windows && entry.name.ends_with(".exe") {
+            entry.name[0..entry.name.len() - 4].clone()
+        } else {
+            entry.name.clone()
+        }
+        if !is_slug(name) || action_filename(name) != entry.name { continue }
+        let metadata = action_spec_path(directory, name)
+        let spec = if std.sys.Fs.exists(metadata)? { read_action_spec(metadata)? } else { ActionSpec {} }
+        routes.push(RouteRecord {
+            path: "$ACTION_PREFIX$name", methods: ["POST"], kind: "action",
+            handler: name.clone(), execution: spec.execution.clone(), authenticated: spec.authenticated,
+        })
+        for page in pages {
+            if page.action != name { continue }
+            routes.push(RouteRecord {
+                path: page.path.clone(), methods: ["GET", "HEAD"], kind: "action", name: page.name.clone(),
+                handler: name.clone(), execution: spec.execution.clone(), authenticated: spec.authenticated,
+            })
+        }
+    }
+}
+
+fn route_inventory(site: str, json: bool) -> str needs { std.sys.Fs } fails { BuildError, std.sys.IoError } {
+    let root = std.path.join(site, "dist")
+    if !std.sys.Fs.exists(root)? {
+        fail BuildError { path: root, message: "Run the build command before listing routes" }
+    }
+    let actions = std.path.join(root, ".type-o-actions")
+    let pages = read_route_index(actions)?
+    let routes: Vec<RouteRecord> = []
+    static_routes(root, root, "/", pages, mut routes)?
+    if std.sys.Fs.exists(actions)? { compiled_action_routes(actions, pages, mut routes)? }
+    routes.sort_by { left, right =>
+        if left.path == right.path { left.kind.cmp(right.kind) } else { left.path.cmp(right.path) }
+    }
+    if json {
+        let encoded = std.json.encode(routes)
+        return "$encoded\n"
+    }
+    let output = "METHODS\tPATH\tKIND\tHANDLER\tNAME\tEXECUTION\tAUTH\tSHADOWED BY\n"
+    for route in routes {
+        let methods = if route.methods.len() == 2 { "GET,HEAD" } else { "POST" }
+        let auth = if route.authenticated { "required" } else { "-" }
+        let execution = if route.execution.is_empty() { "-" } else { route.execution.clone() }
+        let shadowed = if route.shadowed_by.is_empty() { "-" } else { route.shadowed_by.clone() }
+        let name = if route.name.is_empty() { "-" } else { route.name.clone() }
+        let RouteRecord { path, kind, handler, .. } = route
+        output.push("$methods\t$path\t$kind\t$handler\t$name\t$execution\t$auth\t$shadowed\n")
+    }
+    output
+}
+
+test "route inventory lists compiled handlers, canonical pages, and shadowing" {
+    provide { std.sys.MemFs } {
+        let directory = "/fixture/dist/.type-o-actions"
+        std.sys.Fs.make_dir_all(directory)?
+        std.sys.Fs.make_dir_all("/fixture/dist/projects/one")?
+        std.sys.write_text("/fixture/dist/index.html", "home")?
+        std.sys.write_text("/fixture/dist/projects/one/index.html", "shadowed")?
+        std.sys.write_text("/fixture/dist/projects/one/x y.html", "public")?
+        std.sys.write_text("/fixture/dist/.hidden.html", "private")?
+        let binary = action_filename("tracker")
+        std.sys.write_text("$directory/$binary", "compiled")?
+        std.sys.write_text("$directory/.tracker.json", r#"{"pages":["/projects/[id]/"],"response":"page","execution":"worker","authenticated":true,"fields":[{"name":"id","path":true}]}"#)?
+        std.sys.write_text("$directory/.routes.json", r#"[{"path":"/projects/[id]/","action":"tracker","name":"project","literals":1}]"#)?
+        let routes = std.json.decode<Vec<RouteRecord>>(route_inventory("/fixture", true)?)?
+        assert routes.len() == 5
+        assert routes[0].path == "/" && routes[0].kind == "static"
+        assert routes[1].path == "/_actions/tracker" && routes[1].methods[0] == "POST"
+        assert routes[2].name == "project" && routes[2].authenticated && routes[2].execution == "worker"
+        assert routes[3].path == "/projects/one/" && routes[3].shadowed_by == "/projects/[id]/"
+        assert routes[4].path == "/projects/one/x%20y.html"
+    }
+}

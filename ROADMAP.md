@@ -88,6 +88,10 @@ Production workflow milestones verified. Continue with Blood-authored browser fe
 
 ## Make adoption easy
 
+- [x] Expose the compiled route inventory with a CLI command and JSON output.
+- [x] Resolve named route links at build time and generate URLs from typed
+  path fields in Blood actions.
+
 - [ ] Publish reusable components and maintained app starters.
 - [ ] Add editor support for templates and typed action declarations.
 - [ ] Document incremental migration from an existing site, one route at a

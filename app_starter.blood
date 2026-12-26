@@ -401,9 +401,17 @@ pub fn derive_fields(schema: std.meta.Schema) -> std.meta.DerivePlan {
 }
 
 @derive(std.Json)
+pub struct NamedPage {
+    name: str,
+    path: str,
+}
+
+@derive(std.Json)
 pub struct Contract {
     page: str = "",
     pages: Vec<str> = [],
+    named_pages: Vec<NamedPage> = [],
+    route_links: Vec<str> = [],
     response: str = "html",
     execution: str = "serial",
     fragments: bool = false,

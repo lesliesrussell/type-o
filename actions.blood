@@ -7,10 +7,48 @@ fn action_filename(name: str) -> str {
     if std.os.target() is .Windows { "$name.exe" } else { name.clone() }
 }
 
+struct PendingActionMetadata {
+    name: str,
+    source: str,
+    spec: ActionSpec,
+}
+
+fn named_route_link(page: NamedPage, spec: ActionSpec) -> RouteLink {
+    let parameters: Vec<RouteParameter> = []
+    for segment in route_parts(page.path) {
+        let name = route_parameter(segment)
+        if !name.is_empty() && form_field(spec, name) is .Some(field) {
+            parameters.push(RouteParameter { name, type: field.type.clone(), max_bytes: field.max_bytes })
+        }
+    }
+    RouteLink { name: page.name.clone(), path: page.path.clone(), parameters }
+}
+
+fn resolve_route_links(names: Vec<str>, links: Vec<RouteLink>, source: str) -> Vec<RouteLink> fails { BuildError } {
+    let resolved: Vec<RouteLink> = []
+    for name in names {
+        let found = false
+        for link in links {
+            if link.name == name {
+                resolved.push(link.clone())
+                found = true
+                break
+            }
+        }
+        if !found {
+            fail BuildError { path: source.clone(), message: "Unknown route link: $name" }
+        }
+    }
+    resolved
+}
+
 fn build_actions(source: str, output: str) -> bool needs { std.sys.Fs, std.sys.Process } fails { BuildError, std.sys.IoError } {
     if !std.sys.Fs.exists(source)? { return false }
     let built = false
     let pages: Vec<ActionPage> = []
+    let links: Vec<RouteLink> = []
+    let pending: Vec<PendingActionMetadata> = []
+    let directory = std.path.join(output, ".type-o-actions")
     for entry in std.sys.Fs.list(source)? {
         if entry.kind != std.sys.FileKind.Dir || entry.name.starts_with(".") { continue }
         let package_dir = std.path.join(source, entry.name)
@@ -18,7 +56,6 @@ fn build_actions(source: str, output: str) -> bool needs { std.sys.Fs, std.sys.P
         if !is_slug(entry.name) {
             fail BuildError { path: package_dir.clone(), message: "Use a lowercase action slug" }
         }
-        let directory = std.path.join(output, ".type-o-actions")
         std.sys.Fs.make_dir_all(directory)?
         let target = std.path.join(std.sys.Fs.resolve(directory)?, action_filename(entry.name))
         if std.sys.Fs.exists(target)? {
@@ -50,21 +87,39 @@ fn build_actions(source: str, output: str) -> bool needs { std.sys.Fs, std.sys.P
             .None
         }
         if metadata is .Some(spec) {
+            for page in spec.named_pages {
+                let name = page.name.clone()
+                for link in links {
+                    if link.name == name {
+                        fail BuildError { path: spec_path.clone(), message: "Duplicate route name: $name" }
+                    }
+                }
+                links.push(named_route_link(page, spec))
+            }
             for route in action_routes(spec) {
+                let name = ""
+                for page in spec.named_pages {
+                    if page.path == route { name = page.name.clone(); break }
+                }
                 let literals = route_literal_count(route_parts(route))
                 for page in pages {
                     if page.literals == literals && routes_overlap(page.path, route) {
                         fail BuildError { path: spec_path.clone(), message: "Ambiguous action routes: ${page.path} and $route" }
                     }
                 }
-                pages.push(ActionPage { path: route.clone(), action: entry.name.clone(), literals })
+                pages.push(ActionPage { path: route.clone(), action: entry.name.clone(), name, literals })
             }
-            write_output(spec_path, action_spec_path(directory, entry.name), std.json.encode(spec))?
+            pending.push(PendingActionMetadata { name: entry.name.clone(), source: spec_path.clone(), spec })
         }
         built = true
     }
+    for metadata in pending {
+        let spec = metadata.spec.clone()
+        spec.resolved_links = resolve_route_links(spec.route_links, links, metadata.source)?
+        write_output(metadata.source, action_spec_path(directory, metadata.name), std.json.encode(spec))?
+    }
     if !pages.is_empty() {
-        write_output(source, std.path.join(output, ".type-o-actions/.routes.json"), std.json.encode(pages))?
+        write_output(source, std.path.join(directory, ".routes.json"), std.json.encode(pages))?
     }
     built
 }
@@ -343,6 +398,11 @@ fn send_action(client: std.os.Fd, mut trace: RequestLog, root: str, name: str, e
             if payload.len() > 1 { payload.push(",") }
             payload.push("\"actor\":${std.json.encode(actor)}")
         }
+        if !spec.resolved_links.is_empty() {
+            if payload.len() > 1 { payload.push(",") }
+            let routes = std.json.encode(spec.resolved_links)
+            payload.push("\"routes\":$routes")
+        }
         if json != "{}" {
             if payload.len() > 1 { payload.push(",") }
             payload.push(json[1..json.len() - 1])
@@ -447,10 +507,8 @@ fn send_action(client: std.os.Fd, mut trace: RequestLog, root: str, name: str, e
 
 fn serve_action_page(client: std.os.Fd, mut trace: RequestLog, root: str, request: HttpRequest, proxy_key: str, runtime: ActionRuntime, head: bool) -> bool needs { std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
     let directory = std.path.join(root, ".type-o-actions")
-    let index = std.path.join(directory, ".routes.json")
-    if !std.sys.Fs.exists(index)? { return false }
-    let pages = try { std.json.decode<Vec<ActionPage>>(std.sys.Fs.read_text(index)?)? } catch {
-        std.Malformed { .. } | std.json.Bad { .. } => {
+    let pages = try { read_route_index(directory)? } catch {
+        BuildError { .. } => {
             trace.error = "route_index"
             respond(client, mut trace, "500 Internal Server Error", "text/plain; charset=utf-8", "Invalid route index\n", head)?
             return true
@@ -460,27 +518,11 @@ fn serve_action_page(client: std.os.Fd, mut trace: RequestLog, root: str, reques
     let target = request.target
     let start = target.find("?") ?? target.len()
     let path = target[0..start]
-    let best = ""
-    let route = ""
-    let specificity = 0u64
-    let captures: Vec<PathValue> = []
-    for page in pages {
-        if !best.is_empty() && page.literals <= specificity { continue }
-        let matched = try { match_action_path(page.path, path)? } catch {
-            std.Malformed { .. } => .None
-        }
-        if matched is .Some(values) {
-            best = page.action.clone()
-            route = page.path.clone()
-            specificity = page.literals
-            captures = values
-        }
-    }
-    if !best.is_empty() {
-        trace.route = route
-        let executable = std.path.join(directory, action_filename(best))
+    if resolve_action_page(pages, path) is .Some(matched) {
+        trace.route = matched.page.path.clone()
+        let executable = std.path.join(directory, action_filename(matched.page.action))
         let query = if start == target.len() { "" } else { target[start + 1..target.len()].clone() }
-        send_action(client, mut trace, root, best, executable, std.bytes.of_str(query).view_of(), request.headers, proxy_key, runtime, true, head, captures)?
+        send_action(client, mut trace, root, matched.page.action, executable, std.bytes.of_str(query).view_of(), request.headers, proxy_key, runtime, true, head, matched.captures)?
         return true
     }
     false
@@ -512,4 +554,26 @@ test "action redirects accept only local absolute paths" {
     assert !action_location("/\\elsewhere.test/")
     assert !action_location("/projects/1/\r\nLocation: https://elsewhere.test/")
     assert !action_location("/link with spaces")
+}
+
+
+test "resolves named links using the declared path fields" {
+    let spec = decode_action_spec(r#"{
+        "named_pages":[{"name":"item","path":"/items/[id]/"}],
+        "fields":[{"name":"id","type":"u64","path":true,"max_bytes":19}]
+    }"#, "fixture")?
+    let link = named_route_link(spec.named_pages[0], spec)
+    let routes = resolve_route_links(["item"], [link], "fixture")?
+    assert routes[0].path == "/items/[id]/"
+    assert routes[0].parameters[0].type == "u64" && routes[0].parameters[0].max_bytes == 19
+    let unknown = try {
+        let _ = resolve_route_links(["unknown"], routes, "fixture")?
+        false
+    } catch { BuildError { .. } => true }
+    assert unknown
+    let spoof = try {
+        let _ = decode_action_spec(r#"{"route_links":["item"],"fields":[{"name":"routes"}]}"#, "fixture")?
+        false
+    } catch { BuildError { .. } => true }
+    assert spoof
 }

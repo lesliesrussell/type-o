@@ -11,9 +11,32 @@ struct ActionField {
 }
 
 @derive(std.Json)
+struct NamedPage {
+    name: str,
+    path: str,
+}
+
+@derive(std.Json)
+struct RouteParameter {
+    name: str,
+    type: str,
+    max_bytes: u64,
+}
+
+@derive(std.Json)
+struct RouteLink {
+    name: str,
+    path: str,
+    parameters: Vec<RouteParameter>,
+}
+
+@derive(std.Json)
 struct ActionSpec {
     page: str = "",
     pages: Vec<str> = [],
+    named_pages: Vec<NamedPage> = [],
+    route_links: Vec<str> = [],
+    resolved_links: Vec<RouteLink> = [],
     response: str = "html",
     execution: str = "serial",
     fragments: bool = false,
@@ -27,6 +50,7 @@ struct ActionSpec {
 struct ActionPage {
     path: str,
     action: str,
+    name: str = "",
     literals: u64 = 0,
 }
 
@@ -95,6 +119,7 @@ fn route_parameter(segment: str) -> str {
 fn action_routes(spec: ActionSpec) -> Vec<str> {
     let pages = spec.pages.clone()
     if !spec.page.is_empty() { pages.push(spec.page.clone()) }
+    for page in spec.named_pages { pages.push(page.path.clone()) }
     pages
 }
 
@@ -144,6 +169,34 @@ fn match_action_path(pattern: str, raw_path: str) -> Option<Vec<PathValue>> fail
     .Some(values)
 }
 
+struct ResolvedActionPage {
+    page: ActionPage,
+    captures: Vec<PathValue>,
+}
+
+fn resolve_action_page(pages: Vec<ActionPage>, path: str) -> Option<ResolvedActionPage> {
+    let best: Option<ResolvedActionPage> = .None
+    for page in pages {
+        if best is .Some(current) && page.literals <= current.page.literals { continue }
+        let match_path = try { match_action_path(page.path, path)? } catch {
+            std.Malformed { .. } => .None
+        }
+        if match_path is .Some(captures) {
+            best = .Some(ResolvedActionPage { page: page.clone(), captures })
+        }
+    }
+    best
+}
+
+fn read_route_index(directory: str) -> Vec<ActionPage> needs { std.sys.Fs } fails { BuildError, std.sys.IoError } {
+    let index = std.path.join(directory, ".routes.json")
+    if !std.sys.Fs.exists(index)? { return [] }
+    try { std.json.decode<Vec<ActionPage>>(std.sys.Fs.read_text(index)?)? } catch {
+        std.Malformed { .. } | std.json.Bad { .. } => fail BuildError { path: index, message: "Invalid route index" },
+        _ => ?,
+    }
+}
+
 fn read_action_spec(path: str) -> ActionSpec needs { std.sys.Fs } fails { BuildError, std.sys.IoError } {
     let text = try { std.sys.Fs.read_text(path)? } catch {
         std.Malformed { .. } => fail BuildError { path: path.clone(), message: "Expected UTF-8 action metadata" },
@@ -170,6 +223,21 @@ fn decode_action_spec(text: str, path: str) -> ActionSpec fails { BuildError } {
     }
     if spec.live_queries && (!spec.fragments || action_routes(spec).is_empty()) {
         fail BuildError { path: path.clone(), message: "Live queries require fragments and an action route" }
+    }
+    let names: Vec<str> = []
+    for page in spec.named_pages {
+        if !is_slug(page.name) || names.contains(page.name) {
+            let route_name = page.name.clone()
+            fail BuildError { path: path.clone(), message: "Invalid or repeated route name: $route_name" }
+        }
+        names.push(page.name.clone())
+    }
+    let links: Vec<str> = []
+    for link in spec.route_links {
+        if !is_slug(link) || links.contains(link) {
+            fail BuildError { path: path.clone(), message: "Invalid or repeated route link: $link" }
+        }
+        links.push(link.clone())
     }
     for url in action_routes(spec) {
         if !url.starts_with("/") || !url.ends_with("/") || url.contains("//") {
@@ -198,7 +266,7 @@ fn decode_action_spec(text: str, path: str) -> ActionSpec fails { BuildError } {
     for field in spec.fields {
         if !is_slug(field.name) || field.name == "actor" || (spec.fragments && field.name == "live") ||
             (spec.live_queries && field.name == "read") ||
-            (spec.trace && field.name == "request_id") || seen.contains(field.name) ||
+            (spec.trace && field.name == "request_id") || (!spec.route_links.is_empty() && field.name == "routes") || seen.contains(field.name) ||
             (field.type != "text" && field.type != "u64") || field.max_bytes > 8192 ||
             (field.path && (field.query || field.required)) {
             fail BuildError { path: path.clone(), message: "Invalid or repeated field: ${field.name}" }

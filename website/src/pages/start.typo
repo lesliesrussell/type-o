@@ -23,7 +23,8 @@ const root = "../"
   <h2>Build and check</h2>
   <pre><code>./type-o build my-site
 ./type-o check my-site
+./type-o routes my-site
 ./type-o preview my-site</code></pre>
-  <p><code>build</code> writes to <code>dist/</code>. <code>check</code> reports missing local links and asset references in the emitted HTML. <code>preview</code> serves the existing build.</p>
+  <p><code>build</code> writes to <code>dist/</code>. <code>check</code> reports missing local links and asset references in the emitted HTML. <code>routes</code> lists compiled page and action routes. <code>preview</code> serves the existing build.</p>
   <a class="text-next" href="../api/">Read the API reference ↗</a>
 </article>

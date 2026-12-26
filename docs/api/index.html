@@ -44,6 +44,8 @@
           <tr><td><code>new &lt;dir&gt; [starter]</code></td><td>Create a new directory from <code>fieldnote</code> (default), <code>waypoint</code>, <code>app</code>, <code>tracker</code>, or <code>tracker-postgres</code>.</td></tr>
           <tr><td><code>build [site]</code></td><td>Compile pages, assets, actions, and Wasm packages into <code>dist/</code>.</td></tr>
           <tr><td><code>check [site]</code></td><td>Check local links and assets in the generated site.</td></tr>
+          <tr><td><code>routes [site] [--json]</code></td><td>List canonical HTML pages, GET and HEAD action routes, and POST handlers from an existing build. Includes action execution mode, authentication, and shadowed static pages.</td></tr>
+          <tr><td><code>routes --sdk</code></td><td>Print the standalone Blood module for generating named URLs.</td></tr>
           <tr><td><code>test [site]</code></td><td>Run the Blood tests in the site’s native action packages.</td></tr>
           <tr><td><code>dev [site] [port]</code></td><td>Apply migrations, build, and rebuild when watched files change on a request.</td></tr>
           <tr><td><code>preview [site] [port]</code></td><td>Serve the existing build for local inspection.</td></tr>
@@ -53,6 +55,7 @@
           <tr><td><code>help</code>, <code>--version</code></td><td>Print usage or the CLI version.</td></tr>
         </tbody>
       </table></div>
+      <p><code>routes --json</code> emits one array sorted by path and route kind. Records contain <code>path</code>, <code>methods</code>, <code>kind</code>, <code>handler</code>, <code>name</code>, <code>execution</code>, <code>authenticated</code>, and <code>shadowed_by</code>. For static pages, <code>handler</code> is the HTML file path within the build. A nonempty <code>shadowed_by</code> names the action pattern that handles the canonical URL first.</p>
     </section>
 
     <section id="templates">
@@ -76,6 +79,7 @@
         <thead><tr><th scope="col">Field</th><th scope="col">Meaning</th></tr></thead>
         <tbody>
           <tr><td><code>page</code>, <code>pages</code></td><td>Mount GET routes, such as <code>/projects/[id]/</code>. A route placeholder must match a field marked <code>path</code>.</td></tr>
+          <tr><td><code>named_pages</code>, <code>route_links</code></td><td>Declare named GET and HEAD routes and request named links from the current build.</td></tr>
           <tr><td><code>response</code></td><td><code>html</code> (default) or <code>page</code> for a typed JSON response.</td></tr>
           <tr><td><code>execution</code></td><td><code>serial</code> (default), <code>parallel</code>, or <code>worker</code>. Workers require <code>page</code> and exchange one request and one response per line.</td></tr>
           <tr><td><code>fragments</code>, <code>live_queries</code></td><td>Enable live patches for page responses and opt declared GET routes into live queries.</td></tr>
@@ -84,6 +88,18 @@
         </tbody>
       </table></div>
       <p>Blood starters derive fields with <code>@derive(std.Json, type_o_forms.Fields)</code>. Set options with <code>@type_o_forms.Fields(...)</code>. Use <code>context</code> for server-supplied fields such as <code>actor</code>, <code>live</code>, <code>read</code>, or <code>request_id</code>, and <code>binding</code> for a stable HTML form binding. The declaration calls <code>input.fields_json()</code> and supplies it to <code>type_o_forms.Contract</code>.</p>
+      <h3 id="named-routes">Named routes and URL generation</h3>
+      <p>Use <code>named_pages</code> alongside <code>page</code> and <code>pages</code>. Route names are lowercase slugs and unique across the site. The build checks for duplicate names and unresolved references in <code>route_links</code>.</p>
+      <pre><code>&#123;
+  "named_pages": [&#123;"name":"issue","path":"/issues/[id]/"&#125;],
+  "route_links": ["issue"],
+  "fields": [&#123;"name":"id","type":"u64","path":true,"max_bytes":19&#125;]
+&#125;</code></pre>
+      <p>Each action can request route names owned by any package in the same site. Generate the helper inside the action package with <code>type-o routes --sdk &gt; type_o_routes.blood</code>. Decode the optional server-provided <code>routes</code> field as <code>Vec&lt;type_o_routes.Route&gt;</code>. In a Blood action declaration, use <code>type_o_forms.NamedPage</code> in <code>Contract.named_pages</code>. Give the <code>routes</code> input field the <code>context</code> attribute.</p>
+      <pre><code>let path = type_o_routes.url(input.routes, "issue", [
+    type_o_routes.Value &#123; name: "id", value: "42" &#125;,
+])?</code></pre>
+      <p>The helper returns a site-root path with encoded segments. It rejects missing, repeated, unexpected, or invalid parameters and checks each field’s type and byte limit. Use the result in a rendered link or a 303 response. After changing the path in the owning contract, rebuild the site to update its links and redirects.</p>
       <h3>Page response</h3>
       <div class="api-table"><table>
         <thead><tr><th scope="col">Field</th><th scope="col">Meaning</th></tr></thead>

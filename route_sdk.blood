@@ -1,0 +1,104 @@
+namespace type_o
+
+const ROUTE_SDK: str = r##"namespace type_o_routes
+
+@derive(std.Json)
+pub struct Parameter {
+    name: str,
+    type: str,
+    max_bytes: u64,
+}
+
+@derive(std.Json)
+pub struct Route {
+    name: str,
+    path: str,
+    parameters: Vec<Parameter>,
+}
+
+pub struct Value {
+    name: str,
+    value: str,
+}
+
+pub struct Error {
+    route: str,
+    parameter: str = "",
+    message: str,
+}
+
+fn segment_ok(value: str) -> bool {
+    if value.is_empty() || value == "." || value == ".." || value.contains("/") || value.contains("\\") { return false }
+    for index in 0..value.len() {
+        if value.byte(index) < 32u8 || value.byte(index) == 127u8 { return false }
+    }
+    true
+}
+
+fn route_value(name: str, parameter: Parameter, values: Vec<Value>) -> str fails { Error } {
+    let result: Option<str> = .None
+    for value in values {
+        if value.name != parameter.name { continue }
+        if result.is_some() {
+            fail Error { route: name.clone(), parameter: parameter.name.clone(), message: "Duplicate path parameter" }
+        }
+        if !segment_ok(value.value) || value.value.len() > parameter.max_bytes {
+            fail Error { route: name.clone(), parameter: parameter.name.clone(), message: "Invalid path parameter" }
+        }
+        if parameter.type == "u64" {
+            try { let _ = std.num.parse_u64(value.value)? } catch {
+                _ => fail Error { route: name.clone(), parameter: parameter.name.clone(), message: "Expected an unsigned integer" }
+            }
+        }
+        result = .Some(value.value.clone())
+    }
+    let .Some(found) = result else {
+        fail Error { route: name.clone(), parameter: parameter.name.clone(), message: "Missing path parameter" }
+    }
+    found
+}
+
+fn expand(route: Route, values: Vec<Value>) -> str fails { Error } {
+    for value in values {
+        let known = false
+        for parameter in route.parameters {
+            if parameter.name == value.name { known = true; break }
+        }
+        if !known {
+            fail Error { route: route.name.clone(), parameter: value.name.clone(), message: "Unexpected path parameter" }
+        }
+    }
+    if route.path == "/" { return "/" }
+    if !route.path.starts_with("/") || !route.path.ends_with("/") || route.path.contains("//") {
+        fail Error { route: route.name.clone(), message: "Invalid route pattern" }
+    }
+    let url = "/"
+    for segment in route.path[1..route.path.len() - 1].clone().split("/") {
+        let value = segment.clone()
+        if segment.starts_with("[") && segment.ends_with("]") && segment.len() > 2 {
+            let name = segment[1..segment.len() - 1].clone()
+            let declared = false
+            for parameter in route.parameters {
+                if parameter.name != name { continue }
+                value = route_value(route.name, parameter, values)?
+                declared = true
+                break
+            }
+            if !declared {
+                fail Error { route: route.name.clone(), parameter: name, message: "Undeclared path parameter" }
+            }
+        }
+        if !segment_ok(value) { fail Error { route: route.name.clone(), message: "Invalid route segment" } }
+        std.enc.push_percent(mut url, value, .Component)
+        url.push("/")
+    }
+    url
+}
+
+pub fn url(routes: Vec<Route>, name: str, values: Vec<Value> = []) -> str fails { Error } {
+    for route in routes {
+        if route.name == name { return expand(route, values)? }
+    }
+    fail Error { route: name.clone(), message: "Unknown route name" }
+}
+"##

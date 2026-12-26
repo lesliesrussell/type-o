@@ -7,6 +7,8 @@ const USAGE: str = r#"type-o · Blood static site tools
 Usage
   type-o new <directory> [fieldnote|waypoint|app|tracker|tracker-postgres]   Create a site from a starter
   type-o build [site-directory]                Generate HTML and Wasm in dist/
+  type-o routes [site-directory] [--json]     List compiled pages and actions
+  type-o routes --sdk                         Print the Blood named-route helper
   type-o test [site-directory]                 Run the site’s Blood action tests
   type-o report [site-directory]              Analyze tracker activity with DuckDB
   type-o migrate [site-directory]              Apply pending database migrations
@@ -23,6 +25,13 @@ The default site directory is the current directory. Local servers default to po
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         let args = std.os.args()
+        if args.len() == 2 && args[0] == "routes" && args[1] == "--sdk" {
+            return try { std.sys.Stdio.write_out(ROUTE_SDK)?; 0 } catch {
+                std.sys.IoError { .. } => 1
+            }
+        }
+        let routes_json = args.len() > 1 && args[0] == "routes" && args[args.len() - 1] == "--json"
+        if routes_json { let _ = args.pop() ?? "" }
         if args.len() == 1 && (args[0] == "--version" || args[0] == "-V") {
             return try { std.sys.Stdio.write_out("type-o $VERSION\n")?; 0 } catch {
                 std.sys.IoError { .. } => 1
@@ -34,8 +43,8 @@ pub fn main() -> u8 {
             }
         }
         let command = args[0].clone()
-        if (command != "new" && command != "report" && command != "migrate" && command != "test" && command != "check" && command != "build" && command != "preview" && command != "serve" && command != "dev") ||
-            (command == "new" && args.len() < 2) || ((command == "build" || command == "check" || command == "migrate" || command == "report" || command == "test") && args.len() > 2) || args.len() > 3 {
+        if (command != "new" && command != "routes" && command != "report" && command != "migrate" && command != "test" && command != "check" && command != "build" && command != "preview" && command != "serve" && command != "dev") ||
+            (command == "new" && args.len() < 2) || ((command == "build" || command == "routes" || command == "check" || command == "migrate" || command == "report" || command == "test") && args.len() > 2) || args.len() > 3 {
             std.sys.Stdio.eprintln(USAGE)
             return 2
         }
@@ -50,6 +59,10 @@ pub fn main() -> u8 {
                 let starter = if args.len() == 3 { args[2].clone() } else { "fieldnote" }
                 new_site(site, starter)?
                 std.sys.Stdio.write_out("Created $site with the $starter starter.\nRun type-o dev with that directory to preview it.\n")?
+                return 0
+            }
+            if command == "routes" {
+                std.sys.Stdio.write_out(route_inventory(site, routes_json)?)?
                 return 0
             }
             if command == "test" {
