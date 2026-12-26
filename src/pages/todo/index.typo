@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Daymark — Planner</title>
+  <link rel="stylesheet" href="../todo.css">
+</head>
+<body class="daymark">
+  <main class="board">
+    <header class="top"><a class="brand" href="./"><span aria-hidden="true">✳</span> Daymark</a><a href="../">type-o ↗</a></header>
+    <section class="hero intro">
+      <div>
+        <h1>Make today<br>count<span>.</span></h1>
+        <p>Organize tasks by project, set priorities and due dates, and track work in progress.</p>
+        <form method="post" action="../_actions/todo"><button class="launch">Open planner <span aria-hidden="true">↗</span></button></form>
+      </div>
+      <div class="art" aria-hidden="true"><span>✳</span></div>
+    </section>
+  </main>
+</body>
+</html>

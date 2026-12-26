@@ -1,0 +1,12 @@
+namespace type_o_action
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let contract = type_o_forms.Contract {
+        page: todo.PAGE_ROUTE,
+        response: "page",
+        fragments: true,
+        live_queries: true,
+        fields: (todo.Input {}).fields_json(),
+    }
+    std.sys.Stdio.write_out(std.json.encode(contract))?
+}

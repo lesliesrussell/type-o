@@ -6,3 +6,11 @@ const title = "type-o"
 <h1>{title}</h1>
 <BuildNote />
 <a href="/guide/">Read the guide</a>
+<p><a href="./todo/">Open Daymark, the task board demo</a></p>
+
+<section data-island="counter" aria-label="WebAssembly counter">
+  <p>Count <output data-island-value aria-live="polite">0</output></p>
+  <button type="button" data-island-call="counter_update" data-island-arg="1" disabled>Add one</button>
+  <p data-island-error role="status" hidden>The counter could not start.</p>
+</section>
+<!-- type-o:live -->

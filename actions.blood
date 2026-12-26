@@ -7,8 +7,10 @@ fn action_filename(name: str) -> str {
     if std.os.target() is .Windows { "$name.exe" } else { name.clone() }
 }
 
-fn build_actions(source: str, output: str) needs { std.sys.Fs, std.sys.Process } fails { BuildError, std.sys.IoError } {
-    if !std.sys.Fs.exists(source)? { return }
+fn build_actions(source: str, output: str) -> bool needs { std.sys.Fs, std.sys.Process } fails { BuildError, std.sys.IoError } {
+    if !std.sys.Fs.exists(source)? { return false }
+    let built = false
+    let pages: Vec<ActionPage> = []
     for entry in std.sys.Fs.list(source)? {
         if entry.kind != std.sys.FileKind.Dir || entry.name.starts_with(".") { continue }
         let package_dir = std.path.join(source, entry.name)
@@ -22,14 +24,109 @@ fn build_actions(source: str, output: str) needs { std.sys.Fs, std.sys.Process }
         if std.sys.Fs.exists(target)? {
             fail BuildError { path: package_dir.clone(), message: "Multiple inputs produce $target" }
         }
+        compile_action(package_dir, target)?
+        let json_path = std.path.join(package_dir, "action.json")
+        let contract_path = std.path.join(package_dir, "action_contract.blood")
+        let spec_path = if std.sys.Fs.exists(contract_path)? { contract_path.clone() } else { json_path.clone() }
+        let metadata: Option<ActionSpec> = if spec_path == contract_path {
+            if std.sys.Fs.exists(json_path)? {
+                fail BuildError { path: contract_path.clone(), message: "Choose one action declaration: action_contract.blood or action.json" }
+            }
+            let staging = std.sys.Fs.resolve(std.path.parent(output) ?? ".")?
+            let describe = std.path.join(staging, action_filename("describe-${entry.name}"))
+            compile_action(package_dir, describe, "type_o_action.main")?
+            let command = std.sys.command(describe)
+            command.cwd = package_dir.clone()
+            command.timeout_ns = 3000000000
+            let result = try { std.sys.Process.run(command)? } catch {
+                std.sys.Nonzero { output: result } =>
+                    fail BuildError { path: contract_path.clone(), message: "Action declaration failed\n${result.stderr.trim()}" },
+                _ => ?
+            }
+            .Some(decode_action_spec(result.stdout, contract_path)?)
+        } else if std.sys.Fs.exists(json_path)? {
+            .Some(read_action_spec(json_path)?)
+        } else {
+            .None
+        }
+        if metadata is .Some(spec) {
+            for route in action_routes(spec) {
+                let literals = route_literal_count(route_parts(route))
+                for page in pages {
+                    if page.literals == literals && routes_overlap(page.path, route) {
+                        fail BuildError { path: spec_path.clone(), message: "Ambiguous action routes: ${page.path} and $route" }
+                    }
+                }
+                pages.push(ActionPage { path: route.clone(), action: entry.name.clone(), literals })
+            }
+            write_output(spec_path, action_spec_path(directory, entry.name), std.json.encode(spec))?
+        }
+        built = true
+    }
+    if !pages.is_empty() {
+        write_output(source, std.path.join(output, ".type-o-actions/.routes.json"), std.json.encode(pages))?
+    }
+    built
+}
+
+fn compile_action(directory: str, target: str, entry: str = "") needs { std.sys.Process } fails { BuildError, std.sys.IoError } {
+    let command = std.sys.command("blood")
+    command.cwd = directory.clone()
+    command.args = ["build"]
+    if !entry.is_empty() { command.args.push(entry.clone()) }
+    command.args.push("-o")
+    command.args.push(target.clone())
+    let _ = try { std.sys.Process.run(command)? } catch {
+        std.sys.Nonzero { output: result } =>
+            fail BuildError { path: directory.clone(), message: "Action build failed\n${result.stderr.trim()}" },
+        _ => ?
+    }
+}
+
+@derive(std.Json)
+struct TestRefusal {
+    why: str,
+}
+
+@derive(std.Json)
+struct ActionTestSummary {
+    passed: u64,
+    failed: u64,
+    refusals: Vec<TestRefusal>,
+}
+
+fn test_actions(site: str) -> u64 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { BuildError, std.sys.IoError } {
+    let source = std.path.join(site, "src/actions")
+    if !std.sys.Fs.exists(source)? { return 0 }
+    let count = 0u64
+    for entry in std.sys.Fs.list(source)? {
+        if entry.kind != std.sys.FileKind.Dir || entry.name.starts_with(".") { continue }
+        let package_dir = std.path.join(source, entry.name)
+        if !std.sys.Fs.exists(std.path.join(package_dir, "package.blood"))? { continue }
         let command = std.sys.command("blood")
         command.cwd = package_dir.clone()
-        command.args = ["build", "-o", target.clone()]
-        let _ = try { std.sys.Process.run(command)? } catch {
-            std.sys.Nonzero { output: result } => fail BuildError { path: package_dir.clone(), message: "Action build failed\n${result.stderr.trim()}" },
+        command.args = ["test", "--json"]
+        let result = try { std.sys.Process.run(command)? } catch {
+            std.sys.Nonzero { output } => {
+                let summary = std.json.decode<ActionTestSummary>(output.stdout) ?? ActionTestSummary {
+                    passed: 0, failed: 0, refusals: [],
+                }
+                if summary.passed == 0 && summary.failed == 0 && summary.refusals.len() == 1 &&
+                    summary.refusals[0].why == "no matching tests" {
+                    std.sys.Stdio.write_out("${entry.name}: no tests\n")?
+                    continue
+                }
+                fail BuildError { path: package_dir.clone(), message: "${output.stdout.trim()}\n${output.stderr.trim()}" }
+            },
             _ => ?
         }
+        let summary = try { std.json.decode<ActionTestSummary>(result.stdout)? } catch {
+            std.json.Bad { .. } => fail BuildError { path: package_dir.clone(), message: "Invalid Blood test report" }
+        }
+        std.sys.Stdio.write_out("${entry.name}: ${summary.passed} passed\n")?
+        count = count + 1
     }
+    count
 }
 
 fn form_length(headers: str, origin: str) -> Option<u64> {
@@ -75,7 +172,7 @@ fn run_action(executable: str, site: str, body: [u8]) -> std.sys.Output needs { 
     std.sys.IoChild.close(move child)?
 }
 
-fn serve_action(client: std.os.Fd, request: HttpRequest, root: str, origin: str, path: str, deadline: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+fn serve_action(client: std.os.Fd, request: HttpRequest, root: str, origin: str, path: str, deadline: u64, proxy_key: str, runtime: ActionRuntime) needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
     let plain = "text/plain; charset=utf-8"
     let name = path[ACTION_PREFIX.len()..path.len()].trim()
     if !is_slug(name) {
@@ -107,19 +204,231 @@ fn serve_action(client: std.os.Fd, request: HttpRequest, root: str, origin: str,
             return
         }
     }
-    let output = try { run_action(std.sys.Fs.resolve(executable)?, std.path.parent(root) ?? ".", body.view_of())? } catch {
+    send_action(client, root, name, executable, body.view_of(), request.headers, proxy_key, runtime, false, false)?
+}
+
+fn verified_actor(headers: str, proxy_key: str) -> Option<str> {
+    if proxy_key.len() < 32 { return .None }
+    let actor: Option<str> = .None
+    let key: Option<str> = .None
+    for line in headers.split("\r\n") {
+        let colon = line.find(":") ?? line.len()
+        if colon == line.len() { continue }
+        let header = std.text.ascii_lower_str(line[0..colon].trim())
+        if header == "x-type-o-actor" {
+            if actor.is_some() { return .None }
+            actor = .Some(line[colon + 1..line.len()].trim())
+        } else if header == "x-type-o-proxy-key" {
+            if key.is_some() { return .None }
+            key = .Some(line[colon + 1..line.len()].trim())
+        }
+    }
+    let .Some(provided) = key else { return .None }
+    let .Some(identity) = actor else { return .None }
+    if provided.len() != proxy_key.len() || identity.is_empty() || identity.len() > 256 || identity.contains(",") {
+        return .None
+    }
+    let diff = 0u8
+    for index in 0..proxy_key.len() {
+        diff = diff | (provided.byte(index) ^ proxy_key.byte(index))
+    }
+    if diff != 0u8 { return .None }
+    .Some(identity)
+}
+
+fn form_text(body: [u8]) -> str fails { std.Malformed } {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_bytes(body)
+    bytes.to_str()?
+}
+
+fn live_request(headers: str) -> bool {
+    for line in headers.split("\r\n") {
+        let colon = line.find(":") ?? line.len()
+        if colon == line.len() { continue }
+        if std.text.ascii_lower_str(line[0..colon].trim()) == "x-type-o-live" &&
+            line[colon + 1..line.len()].trim() == "1" {
+            return true
+        }
+    }
+    false
+}
+
+fn action_status(code: u64) -> str {
+    match code {
+        200 => "200 OK",
+        201 => "201 Created",
+        400 => "400 Bad Request",
+        403 => "403 Forbidden",
+        404 => "404 Not Found",
+        409 => "409 Conflict",
+        422 => "422 Unprocessable Content",
+        _ => "",
+    }
+}
+
+fn send_action(client: std.os.Fd, root: str, name: str, executable: str, body: [u8], headers: str, proxy_key: str, runtime: ActionRuntime, query: bool, head: bool, captures: Vec<PathValue> = []) needs { std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    let plain = "text/plain; charset=utf-8"
+    let schema = action_spec_path(std.path.join(root, ".type-o-actions"), name)
+    let input = std.bytes.Bytes.new()
+    let structured = false
+    let execution = "serial"
+    let fragments = false
+    if std.sys.Fs.exists(schema)? {
+        let spec = try { read_action_spec(schema)? } catch {
+            BuildError { .. } => {
+                respond(client, "500 Internal Server Error", plain, "Invalid compiled action declaration\n", head)?
+                return
+            },
+            _ => ?
+        }
+        structured = spec.response == "page"
+        execution = spec.execution.clone()
+        fragments = spec.fragments && (!query || spec.live_queries) && !head && live_request(headers)
+        let actor = ""
+        if spec.authenticated {
+            let .Some(identity) = verified_actor(headers, proxy_key) else {
+                respond(client, "401 Unauthorized", plain, "Sign in through the configured identity proxy.\n", head)?
+                return
+            }
+            actor = identity
+        }
+        let json = try { typed_form(form_text(body)?, spec, query, captures)? } catch {
+            FormIssue { field, message } => {
+                if live_request(headers) {
+                    let issue = std.json.encode(FormIssue { field: field.clone(), message: message.clone() })
+                    respond(client, "422 Unprocessable Content", "application/json", issue, head)?
+                } else {
+                    respond(client, "422 Unprocessable Content", plain, "$field: $message\n", head)?
+                }
+                return
+            },
+            std.Malformed { .. } => {
+                respond(client, "400 Bad Request", plain, "Invalid form encoding\n", head)?
+                return
+            }
+        }
+        let payload = "{"
+        if fragments { payload.push("\"live\":true") }
+        if spec.live_queries && query {
+            if fragments { payload.push(",") }
+            payload.push("\"read\":true")
+        }
+        if !actor.is_empty() {
+            if payload.len() > 1 { payload.push(",") }
+            payload.push("\"actor\":${std.json.encode(actor)}")
+        }
+        if json != "{}" {
+            if payload.len() > 1 { payload.push(",") }
+            payload.push(json[1..json.len() - 1])
+        }
+        payload.push("}")
+        input.push_bytes(std.bytes.of_str(payload).view_of())
+    } else {
+        input.push_bytes(body)
+    }
+
+    let output = try {
+        let program = std.sys.Fs.resolve(executable)?
+        dispatch_action(runtime, execution, name, program, std.path.parent(root) ?? ".", input.view_of())?
+    } catch {
+        std.sys.IoError { kind: .TimedOut, .. } => {
+            respond(client, "504 Gateway Timeout", plain, "Action timed out\n", head)?
+            return
+        },
         std.sys.IoError { path: error_path, kind } => {
             std.sys.Stdio.eprintln("Action $name: $kind $error_path")
-            respond(client, "500 Internal Server Error", plain, "Action failed\n", false)?
+            respond(client, "500 Internal Server Error", plain, "Action failed\n", head)?
             return
         }
     }
+    if output.timed_out {
+        respond(client, "504 Gateway Timeout", plain, "Action timed out\n", head)?
+        return
+    }
     if output.status is .Code(0) {
-        respond(client, "200 OK", "text/html; charset=utf-8", output.stdout, false)?
+        let html = try { form_text(output.stdout)? } catch {
+            std.Malformed { .. } => {
+                respond(client, "500 Internal Server Error", plain, "Invalid action response\n", head)?
+                return
+            }
+        }
+        if structured {
+            let page = try { std.json.decode<ActionResponse>(html)? } catch {
+                std.json.Bad { .. } => {
+                    respond(client, "500 Internal Server Error", plain, "Invalid action response\n", head)?
+                    return
+                }
+            }
+            if page.status == 204 && fragments {
+                std.sys.Net.send(client, "HTTP/1.1 204 No Content\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n")?
+                return
+            }
+            let status = action_status(page.status)
+            if status.is_empty() {
+                respond(client, "500 Internal Server Error", plain, "Unsupported action response status\n", head)?
+                return
+            }
+            if page.status == 422 && live_request(headers) && page.issue is .Some(issue) {
+                respond(client, status, "application/json", std.json.encode(issue), head)?
+                return
+            }
+            if fragments && !page.patches.is_empty() {
+                if !valid_patches(page.patches) {
+                    respond(client, "500 Internal Server Error", plain, "Invalid live patches\n", head)?
+                    return
+                }
+                let patches = std.json.encode(LivePatches { patches: page.patches.clone(), reset: page.reset })
+                respond(client, status, "application/vnd.type-o.patches+json", patches, head)?
+            } else if page.html.is_empty() {
+                respond(client, "500 Internal Server Error", plain, "Missing action page\n", head)?
+            } else {
+                respond(client, status, "text/html; charset=utf-8", live_markup(page.html, "/"), head)?
+            }
+        } else {
+            respond(client, "200 OK", "text/html; charset=utf-8", live_markup(html, "/"), head)?
+        }
     } else {
         std.sys.Stdio.eprintln("Action $name: ${output.stderr}")
-        respond(client, "500 Internal Server Error", plain, "Action failed\n", false)?
+        respond(client, "500 Internal Server Error", plain, "Action failed\n", head)?
     }
+}
+
+fn serve_action_page(client: std.os.Fd, root: str, request: HttpRequest, proxy_key: str, runtime: ActionRuntime, head: bool) -> bool needs { std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    let directory = std.path.join(root, ".type-o-actions")
+    let index = std.path.join(directory, ".routes.json")
+    if !std.sys.Fs.exists(index)? { return false }
+    let pages = try { std.json.decode<Vec<ActionPage>>(std.sys.Fs.read_text(index)?)? } catch {
+        std.Malformed { .. } | std.json.Bad { .. } => {
+            respond(client, "500 Internal Server Error", "text/plain; charset=utf-8", "Invalid route index\n", head)?
+            return true
+        },
+        _ => ?
+    }
+    let target = request.target
+    let start = target.find("?") ?? target.len()
+    let path = target[0..start]
+    let best = ""
+    let specificity = 0u64
+    let captures: Vec<PathValue> = []
+    for page in pages {
+        if !best.is_empty() && page.literals <= specificity { continue }
+        let matched = try { match_action_path(page.path, path)? } catch {
+            std.Malformed { .. } => .None
+        }
+        if matched is .Some(values) {
+            best = page.action.clone()
+            specificity = page.literals
+            captures = values
+        }
+    }
+    if !best.is_empty() {
+        let executable = std.path.join(directory, action_filename(best))
+        let query = if start == target.len() { "" } else { target[start + 1..target.len()].clone() }
+        send_action(client, root, best, executable, std.bytes.of_str(query).view_of(), request.headers, proxy_key, runtime, true, head, captures)?
+        return true
+    }
+    false
 }
 
 test "accepts bounded same-origin form input" {
@@ -127,4 +436,13 @@ test "accepts bounded same-origin form input" {
     assert form_length(headers, "http://127.0.0.1:4321") == .Some(16)
     assert form_length(headers, "http://127.0.0.1:4322").is_none()
     assert form_length("$headers\r\nContent-Length: 15", "http://127.0.0.1:4321").is_none()
+}
+
+test "protected actions require a proxy credential and a single verified actor" {
+    let key = "not-a-deployment-key-0123456789abcdef"
+    let headers = "X-Type-O-Actor: alice\r\nX-Type-O-Proxy-Key: $key"
+    assert verified_actor(headers, key) == .Some("alice")
+    assert verified_actor(headers, "").is_none()
+    assert verified_actor(headers, "${key}x").is_none()
+    assert verified_actor("$headers\r\nX-Type-O-Actor: bob", key).is_none()
 }

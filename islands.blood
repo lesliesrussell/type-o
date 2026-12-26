@@ -1,8 +1,9 @@
 namespace type_o
 
 // Each island is its own Blood package so it can declare its Wasm ABI independently.
-fn build_islands(source: str, stage: str) needs { std.sys.Fs, std.sys.Process } fails { BuildError, std.sys.IoError } {
-    if !std.sys.Fs.exists(source)? { return }
+fn build_islands(source: str, stage: str) -> bool needs { std.sys.Fs, std.sys.Process } fails { BuildError, std.sys.IoError } {
+    if !std.sys.Fs.exists(source)? { return false }
+    let built = false
     for entry in std.sys.Fs.list(source)? {
         if entry.kind != std.sys.FileKind.Dir { continue }
         let package_dir = std.path.join(source, entry.name)
@@ -15,7 +16,7 @@ fn build_islands(source: str, stage: str) needs { std.sys.Fs, std.sys.Process } 
         }
         let command = std.sys.command("blood")
         command.cwd = package_dir.clone()
-        command.args = ["build", "--target", "wasm32-unknown-unknown", "--emit", "cdylib", "-o", output.clone()]
+        command.args = ["build", "--dev", "--target", "wasm32-unknown-unknown", "--emit", "cdylib", "-o", output.clone()]
         let _ = try { std.sys.Process.run(command)? } catch {
             std.sys.Nonzero { output: result } => {
                 let details = if result.stderr.is_empty() { result.stdout.clone() } else { result.stderr.clone() }
@@ -23,5 +24,389 @@ fn build_islands(source: str, stage: str) needs { std.sys.Fs, std.sys.Process } 
             },
             _ => ?
         }
+        built = true
+    }
+    built
+}
+
+const ISLAND_LOADER: str = r##"const modules = new Map();
+
+async function instantiate(name) {
+    if (!modules.has(name)) {
+        const url = new URL(encodeURIComponent(name) + ".wasm", import.meta.url);
+        modules.set(name, fetch(url).then(async (response) => {
+            if (!response.ok) throw new Error("HTTP " + response.status);
+            return WebAssembly.compile(await response.arrayBuffer());
+        }));
+    }
+    return WebAssembly.instantiate(await modules.get(name));
+}
+
+async function mount(island) {
+    const elements = (selector) => Array.from(island.querySelectorAll(selector))
+        .filter((element) => element.closest("[data-island]") === island);
+    const [output] = elements("output[data-island-value]");
+    const buttons = elements("button[data-island-call]");
+    if (!output || !buttons.length) throw new Error("Missing island controls");
+
+    const instance = await instantiate(island.dataset.island);
+    const bindings = buttons.map((button) => {
+        const update = instance.exports[button.dataset.islandCall];
+        const argument = Number(button.dataset.islandArg);
+        if (typeof update !== "function") throw new Error("Missing island export");
+        if (!Number.isInteger(argument) || argument < 0 || argument > 0xffffffff) {
+            throw new Error("Invalid island argument");
+        }
+        return { button, update, argument };
+    });
+    let value = Number(output.value);
+    if (!Number.isInteger(value) || value < 0 || value > 0xffffffff) {
+        throw new Error("Invalid initial island value");
+    }
+    for (const { button, update, argument } of bindings) {
+        button.addEventListener("click", () => {
+            value = update(value, argument) >>> 0;
+            output.value = String(value);
+        });
+        button.disabled = false;
     }
 }
+
+function mountIslands(root) {
+    const islands = Array.from(root.querySelectorAll("[data-island]"));
+    if (root.matches?.("[data-island]")) islands.unshift(root);
+    for (const island of islands) {
+        mount(island).catch((error) => {
+            console.error("type-o island failed:", island.dataset.island, error);
+            const status = island.querySelector(":scope > [data-island-error]");
+            if (status) status.hidden = false;
+        });
+    }
+}
+
+mountIslands(document);
+
+function mountLiveRegion(initialRegion) {
+    let region = initialRegion;
+    let active = null;
+    let refreshPending = false;
+    let searchTimer;
+    let pendingSearch = false;
+    let dragging = null;
+    const regionId = region.id;
+    const name = initialRegion.dataset.liveChannel;
+    const channel = name && typeof BroadcastChannel === "function" ? new BroadcastChannel("type-o:" + name) : null;
+
+    function searchInput() {
+        return region.querySelector("[data-live-search]");
+    }
+
+    function message(text) {
+        const status = region.querySelector("[data-live-status]");
+        if (status) status.textContent = text;
+    }
+
+    function clearFieldIssues(form) {
+        for (const slot of form.querySelectorAll("[data-live-error]")) slot.textContent = "";
+        for (const field of form.querySelectorAll("[data-live-invalid]")) {
+            field.removeAttribute("aria-invalid");
+            delete field.dataset.liveInvalid;
+        }
+    }
+
+    function fieldIssue(form, issue) {
+        const slot = Array.from(form.querySelectorAll("[data-live-error]"))
+            .find((element) => element.dataset.liveError === issue.field);
+        if (!slot) {
+            message(issue.field + ": " + issue.message);
+            return;
+        }
+        message("");
+        slot.textContent = issue.message;
+        const field = Array.from(form.elements).find((element) => element.name === issue.field && element.type !== "hidden");
+        if (field) {
+            field.setAttribute("aria-invalid", "true");
+            field.dataset.liveInvalid = "";
+            field.focus({ preventScroll: true });
+        }
+    }
+
+    function patchUpdates(patches) {
+        if (!Array.isArray(patches) || !patches.length) throw new Error("Empty live patches");
+        const updates = [];
+        for (const patch of patches) {
+            const target = region.querySelector("#" + CSS.escape(patch.id));
+            if (!target || target.closest("[data-live-region]") !== region ||
+                updates.some(({ current }) => current.contains(target) || target.contains(current))) {
+                throw new Error("Missing or overlapping patch target");
+            }
+            const template = document.createElement("template");
+            template.innerHTML = patch.html;
+            const children = Array.from(template.content.children);
+            const mode = patch.mode;
+            if (!children.length || children.some((node) => node.hasAttribute("data-live-region")) ||
+                (mode === "replace" && (children.length !== 1 || children[0].id !== patch.id)) ||
+                (mode !== "replace" && children.some((node) => node.id && document.getElementById(node.id))) ||
+                (mode !== "replace" && mode !== "prepend" && mode !== "append")) {
+                throw new Error("Invalid patch HTML");
+            }
+            updates.push({ current: target, next: children[0], children, mode });
+        }
+        return updates;
+    }
+
+    function updateContent(updates, form, restoreFocus) {
+        const focused = document.activeElement;
+        const search = searchInput();
+        const searchFocused = search === focused;
+        const searchSelection = searchFocused ? [search.selectionStart, search.selectionEnd] : null;
+        const draftQuery = search?.value;
+
+        for (const { current, next, children, mode } of updates) {
+            if (mode === "prepend" || mode === "append") {
+                if (mode === "prepend") current.prepend(...children);
+                else current.append(...children);
+                for (const child of children) mountIslands(child);
+                continue;
+            }
+            for (const destination of next.querySelectorAll("[data-live-preserve]")) {
+                const original = Array.from(current.querySelectorAll("[data-live-preserve]"))
+                    .find((node) => node.dataset.livePreserve === destination.dataset.livePreserve);
+                if (original && (original.closest("form") !== form || next.querySelector("[data-live-feedback]"))) {
+                    destination.replaceWith(original);
+                }
+            }
+            current.replaceWith(next);
+            if (current === region) {
+                region = next;
+                region.dataset.liveReady = "";
+            }
+            mountIslands(next);
+        }
+        if (pendingSearch && searchInput()) searchInput().value = draftQuery;
+        if (!restoreFocus) return;
+        if (searchFocused && searchInput()) {
+            searchInput().focus({ preventScroll: true });
+            searchInput().setSelectionRange(...searchSelection);
+        } else if (focused?.isConnected) {
+            focused.focus({ preventScroll: true });
+        } else {
+            const target = (focused?.id && region.querySelector("#" + CSS.escape(focused.id)))
+                || region.querySelector("[data-live-focus]");
+            target?.focus({ preventScroll: true });
+        }
+    }
+
+    function stopBackground() {
+        if (!active?.background) return;
+        active.controller.abort();
+        active = null;
+    }
+
+    async function request(url, { form = null, body = null, method = "GET", background = false } = {}) {
+        const action = new URL(url);
+        if (action.origin !== location.origin) return;
+        if (active) {
+            if (background || !active.background) return;
+            stopBackground();
+        }
+
+        const operation = { background, controller: new AbortController() };
+        active = operation;
+        const draft = form ? new URLSearchParams(new FormData(form)).toString() : null;
+        const notify = method === "POST" && form?.hasAttribute("data-live-notify");
+        const headers = { "X-Type-O-Live": "1" };
+        if (method === "POST") headers["Content-Type"] = "application/x-www-form-urlencoded";
+        if (!background) {
+            clearTimeout(searchTimer);
+            pendingSearch = false;
+            region.setAttribute("aria-busy", "true");
+            if (form) clearFieldIssues(form);
+            message("Updating…");
+        }
+
+        try {
+            const response = await fetch(action, {
+                method,
+                headers,
+                body,
+                signal: operation.controller.signal,
+                redirect: "error",
+            });
+            if (active !== operation) return;
+            if (response.status === 204) {
+                if (!background) message("Up to date.");
+                return;
+            }
+            const type = response.headers.get("Content-Type") ?? "";
+            if (response.status === 422 && type.startsWith("application/json")) {
+                const issue = await response.json();
+                if (active !== operation || background) return;
+                if (form) fieldIssue(form, issue);
+                else message(issue.field + ": " + issue.message);
+                return;
+            }
+            if (!response.ok && response.status !== 409 && response.status !== 422) throw new Error("HTTP " + response.status);
+            if (type.startsWith("application/vnd.type-o.patches+json")) {
+                const result = await response.json();
+                if (active !== operation) return;
+                const unchanged = form && draft === new URLSearchParams(new FormData(form)).toString();
+                updateContent(patchUpdates(result.patches), form, !background);
+                if (response.ok && result.reset && form?.isConnected && unchanged) {
+                    HTMLFormElement.prototype.reset.call(form);
+                }
+            } else {
+                const page = new DOMParser().parseFromString(await response.text(), "text/html");
+                if (active !== operation) return;
+                if (background) return;
+                const replacement = page.getElementById(regionId);
+                if (!replacement?.hasAttribute("data-live-region")) {
+                    if (!form && response.ok) {
+                        location.assign(action);
+                        return;
+                    }
+                    throw new Error("Missing live region");
+                }
+                updateContent([{ current: region, next: replacement }], form, true);
+            }
+            if (!background) message(response.ok ? "Updated." : "Review the response and try again.");
+            if (response.ok && notify) channel?.postMessage("changed");
+        } catch (error) {
+            if (active !== operation || background) return;
+            console.error("type-o live request failed:", error);
+            message("Could not update. Check your connection and try again.");
+        } finally {
+            if (active === operation) {
+                active = null;
+                region.removeAttribute("aria-busy");
+                if (pendingSearch) runSearch();
+                else if (refreshPending) refresh();
+            }
+        }
+    }
+
+    function submit(form, body) {
+        if (form.method === "get") {
+            const url = new URL(form.action);
+            url.search = body.toString();
+            request(url, { form });
+        } else {
+            request(form.action, { form, body, method: "POST" });
+        }
+    }
+
+    function refresh() {
+        refreshPending = false;
+        const link = region.querySelector("a[data-live-refresh][href]");
+        if (!link || document.hidden || !navigator.onLine || dragging) return;
+        if (active) {
+            refreshPending = true;
+            return;
+        }
+        request(link.href, { background: true });
+    }
+
+    document.addEventListener("click", (event) => {
+        const link = event.target.closest("a[data-live-get][href]");
+        if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey ||
+            event.altKey || !link || link.closest("[data-live-region]") !== region ||
+            link.hasAttribute("download") || (link.target && link.target !== "_self") ||
+            new URL(link.href).origin !== location.origin) return;
+        event.preventDefault();
+        if (active && !active.background) {
+            message("An update is in progress. Try again in a moment.");
+            return;
+        }
+        request(link.href);
+    });
+
+    channel?.addEventListener("message", refresh);
+    const interval = Number(initialRegion.dataset.liveInterval);
+    if (Number.isFinite(interval) && interval >= 5000) setInterval(refresh, interval);
+    if (channel || interval >= 5000) {
+        document.addEventListener("visibilitychange", refresh);
+        window.addEventListener("online", refresh);
+    }
+
+    function runSearch() {
+        if (active && !active.background) {
+            pendingSearch = true;
+            return;
+        }
+        const form = searchInput()?.form;
+        if (form) submit(form, new URLSearchParams(new FormData(form)));
+    }
+
+    document.addEventListener("submit", (event) => {
+        const form = event.target;
+        if (!form.matches("form[data-live-form]") || form.closest("[data-live-region]") !== region) return;
+        if (!["get", "post"].includes(form.method) || new URL(form.action).origin !== location.origin) return;
+        event.preventDefault();
+        if (active && !active.background) {
+            message("An update is in progress. Try again in a moment.");
+            return;
+        }
+        submit(form, new URLSearchParams(new FormData(form, event.submitter)));
+    });
+
+    function queueSearch(event) {
+        if (event.target !== searchInput() || event.isComposing) return;
+        clearTimeout(searchTimer);
+        if (active && !active.background) {
+            pendingSearch = true;
+            return;
+        }
+        searchTimer = setTimeout(runSearch, 250);
+    }
+    document.addEventListener("input", queueSearch);
+    document.addEventListener("compositionend", queueSearch);
+
+    function dropTarget(event) {
+        const target = document.elementFromPoint(event.clientX, event.clientY)?.closest("[data-live-drop]");
+        return target && region.contains(target) ? target : null;
+    }
+
+    function highlight(target) {
+        region.querySelector("[data-drop-active]")?.removeAttribute("data-drop-active");
+        if (target) target.dataset.dropActive = "";
+    }
+
+    document.addEventListener("pointerdown", (event) => {
+        const handle = event.target.closest("[data-live-drag]");
+        const form = handle?.closest("form[data-live-form]");
+        if (!form || !region.contains(form) || (active && !active.background) || dragging || event.button !== 0) return;
+        clearTimeout(searchTimer);
+        stopBackground();
+        handle.setPointerCapture(event.pointerId);
+        dragging = { form, id: event.pointerId, x: event.clientX, y: event.clientY, moved: false, target: null };
+    });
+    document.addEventListener("pointermove", (event) => {
+        if (dragging?.id !== event.pointerId) return;
+        if (!dragging.moved && Math.hypot(event.clientX - dragging.x, event.clientY - dragging.y) < 6) return;
+        dragging.moved = true;
+        region.dataset.dragging = "";
+        dragging.target = dropTarget(event);
+        highlight(dragging.target);
+    });
+
+    function finishDrag(event) {
+        if (dragging?.id !== event.pointerId) return;
+        const { form, target } = dragging;
+        dragging = null;
+        delete region.dataset.dragging;
+        highlight(null);
+        if (event.type !== "pointerup" || !target) return;
+        const body = new URLSearchParams(new FormData(form));
+        body.set(target.dataset.liveDrop, target.dataset.liveValue);
+        submit(form, body);
+    }
+    document.addEventListener("pointerup", finishDrag);
+    document.addEventListener("pointercancel", finishDrag);
+    document.addEventListener("lostpointercapture", finishDrag);
+}
+
+for (const region of document.querySelectorAll("[data-live-region][id]")) {
+    mountLiveRegion(region);
+    region.dataset.liveReady = "";
+}
+"##

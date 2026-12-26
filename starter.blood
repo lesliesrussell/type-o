@@ -4,8 +4,8 @@ fn new_site(path: str, starter: str = "fieldnote") needs { std.sys.Fs } fails { 
     if path.is_empty() || path.starts_with("-") {
         fail BuildError { path: path.clone(), message: "Provide a directory for the new site" }
     }
-    if starter != "fieldnote" && starter != "waypoint" {
-        fail BuildError { path: path.clone(), message: "Choose fieldnote or waypoint" }
+    if starter != "fieldnote" && starter != "waypoint" && starter != "app" {
+        fail BuildError { path: path.clone(), message: "Choose fieldnote, waypoint, or app" }
     }
     // Create exclusively so scaffolding cannot overwrite an existing project.
     std.sys.Fs.create_dir_mode(path, 493u32)?
@@ -16,13 +16,15 @@ fn new_site(path: str, starter: str = "fieldnote") needs { std.sys.Fs } fails { 
     std.sys.Fs.make_dir_all(std.path.join(path, "public"))?
     if starter == "waypoint" {
         journal_site(path)?
+    } else if starter == "app" {
+        app_site(path)?
     } else {
         std.sys.write_text(std.path.join(path, "src/pages/index.typo"), STARTER_HOME)?
         std.sys.write_text(std.path.join(path, "src/pages/about.typo"), STARTER_ABOUT)?
         std.sys.write_text(std.path.join(path, "src/layouts/Site.typo"), STARTER_LAYOUT)?
         std.sys.write_text(std.path.join(path, "public/site.css"), STARTER_CSS)?
     }
-    std.sys.write_text(std.path.join(path, ".gitignore"), "/dist/\n/.type-o-build/\n.blood/\n")?
+    std.sys.write_text(std.path.join(path, ".gitignore"), "/dist/\n/.type-o-build/\n/.type-o-data/\n.blood/\n")?
 }
 
 const RESPONSIVE_IMAGE: str = r#"<img class="responsive-image" src="{src}" srcset="{srcset}" sizes="{sizes}" width="{width}" height="{height}" alt="{alt}" loading="lazy" decoding="async">

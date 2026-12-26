@@ -5,8 +5,10 @@ const VERSION: str = "0.3.0"
 const USAGE: str = r#"type-o · Blood static site tools
 
 Usage
-  type-o new <directory> [fieldnote|waypoint]   Create a site from a starter
+  type-o new <directory> [fieldnote|waypoint|app]   Create a site from a starter
   type-o build [site-directory]                Generate HTML and Wasm in dist/
+  type-o test [site-directory]                 Run the site’s Blood action tests
+  type-o migrate [site-directory]              Apply pending SQLite migrations
   type-o check [site-directory]                Check local links and asset references
   type-o dev [site-directory] [port]           Build and rebuild on browser reload
   type-o preview [site-directory] [port]       Preview an existing build
@@ -31,8 +33,8 @@ pub fn main() -> u8 {
             }
         }
         let command = args[0].clone()
-        if (command != "new" && command != "check" && command != "build" && command != "preview" && command != "serve" && command != "dev") ||
-            (command == "new" && args.len() < 2) || ((command == "build" || command == "check") && args.len() > 2) || args.len() > 3 {
+        if (command != "new" && command != "migrate" && command != "test" && command != "check" && command != "build" && command != "preview" && command != "serve" && command != "dev") ||
+            (command == "new" && args.len() < 2) || ((command == "build" || command == "check" || command == "migrate" || command == "test") && args.len() > 2) || args.len() > 3 {
             std.sys.Stdio.eprintln(USAGE)
             return 2
         }
@@ -49,6 +51,17 @@ pub fn main() -> u8 {
                 std.sys.Stdio.write_out("Created $site with the $starter starter.\nRun type-o dev with that directory to preview it.\n")?
                 return 0
             }
+            if command == "test" {
+                let tested = test_actions(site)?
+                std.sys.Stdio.write_out("Tested $tested action package(s).\n")?
+                return 0
+            }
+            if command == "migrate" {
+                let applied = migrate(site)?
+                std.sys.Stdio.write_out("Applied $applied migration(s).\n")?
+                return 0
+            }
+            if command == "dev" { let _ = migrate(site)? }
             if command == "check" {
                 let broken = audit_site(site)?
                 if broken > 0 {
@@ -65,7 +78,9 @@ pub fn main() -> u8 {
                 std.sys.Stdio.write_out("Built $count page(s) in ${std.path.join(site, "dist")}\n")?
             }
             if command != "build" {
-                preview(site, port.to_u16(), move dev, command == "serve")?
+                provide { std.tasks.PoolTasks } {
+                    preview(site, port.to_u16(), move dev, command == "serve")?
+                }
             }
             0
         } catch {

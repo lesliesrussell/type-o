@@ -1,0 +1,166 @@
+namespace type_o
+
+const WORKER_BUDGET_NS: u64 = 3000000000
+const WORKER_RESPONSE_LIMIT: u64 = 1048576
+
+struct Resident {
+    child: Option<std.sys.IoChild>,
+    executable: Option<std.sys.Stat>,
+}
+
+struct WorkerEntry {
+    name: str,
+    slot: std.sync.Shared<std.sync.Mutex<Resident>>,
+}
+
+struct ActionRuntime {
+    serial: std.sync.Mutex<()>,
+    residents: std.sync.Mutex<Vec<WorkerEntry>>,
+}
+
+fn action_runtime() -> ActionRuntime {
+    ActionRuntime { serial: std.sync.Mutex.new(()), residents: std.sync.Mutex.new([]) }
+}
+
+fn abort_resident(mut resident: Resident) needs { std.sys.Process } {
+    let previous = std.mem.replace(mut resident.child, .None)
+    if move previous is .Some(child) { std.sys.IoChild.abort(move child) }
+    resident.executable = .None
+}
+
+fn drop_worker(move resident: Resident) needs { std.sys.Process } {
+    let Resident { child, executable: _ } = move resident
+    if move child is .Some(process) { std.sys.IoChild.abort(move process) }
+}
+
+fn drop_entries(move entries: Vec<WorkerEntry>) needs { std.sys.Process } {
+    std.Vec.drain_with(move entries) { move entry =>
+        let WorkerEntry { name: _, slot } = move entry
+        std.sync.Shared.release_mutex_with(move slot) { move resident => drop_worker(move resident) }
+    }
+}
+
+fn retire_residents(runtime: ActionRuntime) needs { std.sys.Process } {
+    let entries = runtime.residents.with { mut entries => std.mem.replace(mut entries, []) }
+    drop_entries(move entries)
+}
+
+fn close_action_runtime(move runtime: ActionRuntime) needs { std.sys.Process } {
+    let ActionRuntime { serial, residents } = move runtime
+    let _ = std.sync.Mutex.into_inner(move serial)
+    drop_entries(std.sync.Mutex.into_inner(move residents))
+}
+
+fn worker_slot(runtime: ActionRuntime, name: str) -> std.sync.Shared<std.sync.Mutex<Resident>> {
+    runtime.residents.with { mut entries =>
+        for entry in entries {
+            if entry.name == name { return entry.slot.share() }
+        }
+        let slot = std.sync.Shared.new_mutex(Resident { child: .None, executable: .None })
+        entries.push(WorkerEntry { name: name.clone(), slot: slot.share() })
+        move slot
+    }
+}
+
+fn worker_write(mut child: std.sys.IoChild, input: std.bytes.Bytes, deadline: u64, name: str) needs { std.tasks.Tasks } fails { std.sys.IoError } {
+    let offset = 0u64
+    while offset < input.len() {
+        if std.perf.now_ns() >= deadline {
+            fail std.sys.IoError { kind: .TimedOut, path: name.clone() }
+        }
+        let sent = try { child.write_some(input.view_range(offset, input.len()))? } catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => {
+                try { std.tasks.sleep(std.time.Duration { ns: 1000000 })? } catch {
+                    std.tasks.Cancelled { .. } => fail std.sys.IoError { kind: .TimedOut, path: name.clone() }
+                }
+                0
+            },
+            _ => ?
+        }
+        offset = offset + sent
+    }
+}
+
+fn worker_exchange(mut child: std.sys.IoChild, body: [u8], name: str) -> str needs { std.tasks.Tasks } fails { std.sys.IoError } {
+    let deadline = std.perf.now_ns() + WORKER_BUDGET_NS
+    let input = std.bytes.Bytes.new()
+    input.push_bytes(body)
+    input.push_byte(10u8)
+    worker_write(mut child, input, deadline, name)?
+
+    let output = std.bytes.Bytes.new()
+    let checked = 0u64
+    while output.len() <= WORKER_RESPONSE_LIMIT {
+        let now = std.perf.now_ns()
+        if now >= deadline { fail std.sys.IoError { kind: .TimedOut, path: name.clone() } }
+        if child.read_stdout_within(mut output, deadline - now)? == 0 {
+            fail std.sys.IoError { kind: .BrokenPipe, path: name.clone() }
+        }
+        for index in checked..output.len() {
+            if output.byte(index) != 10u8 { continue }
+            if index == 0 || index >= WORKER_RESPONSE_LIMIT || index + 1 != output.len() {
+                fail std.sys.IoError { kind: .Invalid, path: name.clone() }
+            }
+            let line = try { output.to_str_range(0, index)? } catch {
+                std.Malformed { .. } => fail std.sys.IoError { kind: .Invalid, path: name.clone() }
+            }
+            // Invalid protocol output poisons this process, so a later request gets a new worker.
+            let _ = try { std.json.decode<ActionResponse>(line)? } catch {
+                std.json.Bad { .. } => fail std.sys.IoError { kind: .Invalid, path: name.clone() }
+            }
+            return line
+        }
+        checked = output.len()
+    }
+    fail std.sys.IoError { kind: .Invalid, path: name.clone() }
+}
+
+fn exchange_resident(mut resident: Resident, executable: str, site: str, body: [u8]) -> std.sys.Output needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError } {
+    let metadata = std.sys.Fs.stat(executable)?
+    if resident.executable != .Some(metadata) { abort_resident(mut resident) }
+    let previous = std.mem.replace(mut resident.child, .None)
+    let child = match move previous {
+        .Some(existing) => {
+            let exit = try { existing.try_wait()? } catch {
+                error => {
+                    std.sys.IoChild.abort(move existing)
+                    fail error
+                }
+            }
+            if exit.is_none() {
+                move existing
+            } else {
+                std.sys.IoChild.abort(move existing)
+                spawn_action_worker(executable, site)?
+            }
+        },
+        .None => spawn_action_worker(executable, site)?,
+    }
+    resident.executable = .Some(metadata)
+    let response = try { worker_exchange(mut child, body, executable)? } catch {
+        error => {
+            std.sys.IoChild.abort(move child)
+            resident.executable = .None
+            fail error
+        }
+    }
+    let empty = std.mem.replace(mut resident.child, .Some(move child))
+    if move empty is .Some(unexpected) { std.sys.IoChild.abort(move unexpected) }
+    std.sys.Output { status: .Code(0), stdout: response, stderr: "" }
+}
+
+fn spawn_action_worker(executable: str, site: str) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+    let command = std.sys.command(executable)
+    command.cwd = site.clone()
+    std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Inherit, own_group: false, reset_sigpipe: true })?
+}
+
+fn dispatch_action(runtime: ActionRuntime, execution: str, name: str, executable: str, site: str, body: [u8]) -> std.sys.Output needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError } {
+    if execution == "parallel" { return run_action(executable, site, body)? }
+    if execution != "worker" {
+        return runtime.serial.with { _ => run_action(executable, site, body)? }
+    }
+    let slot = worker_slot(runtime, name)
+    defer std.sync.Shared.release_mutex_with(move slot) { move resident => drop_worker(move resident) }
+    std.sync.Shared.with_mutex(slot) { mut resident => exchange_resident(mut resident, executable, site, body)? }
+}

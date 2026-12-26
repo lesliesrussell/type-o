@@ -1,0 +1,66 @@
+namespace type_o
+
+const DATA_DIR: str = ".type-o-data"
+const DATABASE: str = "app.sqlite3"
+
+// Hex literals let the SQLite CLI receive UTF-8 data without putting user text
+// into SQL syntax or shell arguments.
+fn sql_text(value: str) -> str {
+    let hex = "0123456789abcdef"
+    let result = "CAST(X'"
+    for index in 0..value.len() {
+        let byte = value.byte(index)
+        let high = (byte / 16u8).to_u64()
+        let low = (byte % 16u8).to_u64()
+        result.push(hex[high..high + 1])
+        result.push(hex[low..low + 1])
+    }
+    result.push("' AS TEXT)")
+    result
+}
+
+fn sqlite(database: str, sql: str) -> str needs { std.sys.Process } fails { BuildError, std.sys.IoError } {
+    let command = std.sys.command("sqlite3")
+    command.args = ["-batch", "-bail", "-cmd", ".timeout 5000", database.clone(), sql.clone()]
+    let result = try { std.sys.Process.run(command)? } catch {
+        std.sys.Nonzero { output } => fail BuildError { path: database.clone(), message: output.stderr.trim() },
+        _ => ?
+    }
+    result.stdout.trim()
+}
+
+fn migrate(site: str) -> u64 needs { std.sys.Fs, std.sys.Process } fails { BuildError, std.sys.IoError, std.Malformed } {
+    let source = std.path.join(site, "migrations")
+    if !std.sys.Fs.exists(source)? { return 0 }
+    let files: Vec<str> = []
+    for entry in std.sys.Fs.list(source)? {
+        if entry.kind is .File && entry.name.ends_with(".sql") { files.push(entry.name.clone()) }
+    }
+    files.sort()
+    if files.is_empty() { return 0 }
+
+    let data = std.path.join(site, DATA_DIR)
+    if !std.sys.Fs.exists(data)? { std.sys.Fs.create_dir_mode(data, 448u32)? }
+    let lock = std.path.join(data, "migrate.lock")
+    std.sys.Fs.create_dir_mode(lock, 448u32)?
+    defer {
+        try { std.sys.Fs.remove_tree(lock)? } catch { std.sys.IoError { .. } => {} }
+    }
+    let database = std.path.join(std.sys.Fs.resolve(data)?, DATABASE)
+    let _ = sqlite(database, "CREATE TABLE IF NOT EXISTS type_o_migrations (name TEXT PRIMARY KEY, source TEXT NOT NULL);")?
+    let applied = 0u64
+    for file in files {
+        let path = std.path.join(source, file)
+        let sql = std.sys.Fs.read_text(path)?
+        let name = sql_text(file)
+        let value = sql_text(sql)
+        let state = sqlite(database, "SELECT CASE WHEN source = $value THEN 'same' ELSE 'changed' END FROM type_o_migrations WHERE name = $name;")?
+        if state == "same" { continue }
+        if state == "changed" {
+            fail BuildError { path, message: "Applied migrations are immutable; add a new migration" }
+        }
+        let _ = sqlite(database, "PRAGMA foreign_keys=ON; BEGIN IMMEDIATE;\n$sql\n;INSERT INTO type_o_migrations VALUES ($name, $value);\nCOMMIT;")?
+        applied = applied + 1
+    }
+    applied
+}

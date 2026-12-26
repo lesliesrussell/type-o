@@ -7,7 +7,7 @@ const root = "./"
 ---
 <section class="intro-block" aria-labelledby="title">
   <h1 id="title">A <mark>static site generator</mark> written in Blood.</h1>
-  <p>Write pages in <code>.typo</code> or Markdown. Compile Blood to <mark>WebAssembly</mark> or handle HTML forms on a native server.<br>Generated pages ship <mark>zero JavaScript</mark>.</p>
+  <p>Write pages in <code>.typo</code> or Markdown. Compile Blood to <mark>WebAssembly</mark> or handle HTML forms on a native server.<br>Pages use <mark>zero JavaScript by default</mark>. Wasm islands opt into a small browser loader.</p>
   <fieldset class="quickstart">
     <legend class="visually-hidden">Choose a starter</legend>
     <input type="radio" name="starter" id="mode-fieldnote" checked>

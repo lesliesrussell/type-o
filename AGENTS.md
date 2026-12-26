@@ -4,11 +4,12 @@ Run `blood check` and `blood test` after edits (both auto-sync disk).
 
 ## Language requirement
 
-JavaScript is prohibited in type-o. Do not add handwritten, generated, inlined,
-bundled, or third-party JavaScript to the project or its generated sites. This
-also applies to tooling, tests, and browser loaders. Write application and
-framework logic in Blood. Compile client modules to WebAssembly and keep
-browser features within the zero-JavaScript requirement.
+The framework-provided browser loader is the only JavaScript permitted in
+type-o and its generated sites. Pages explicitly opt in to the loader to
+instantiate Blood WebAssembly islands or enhance native Blood forms. The loader
+handles browser events, form transport, and DOM updates. Write application
+logic and the framework’s server and build logic in Blood. Tooling, tests,
+and pages that omit the loader must remain JavaScript-free.
 
 ## Project documentation
 

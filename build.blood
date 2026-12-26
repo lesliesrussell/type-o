@@ -55,7 +55,12 @@ fn build_pages(pages: str, relative: str, output: str, layout: str) -> u64 needs
                 let _ = write_markdown(source, destination, layout)?
             } else {
                 let html = render(std.sys.Fs.read_text(source)?, source)?
-                write_output(source, destination, html)?
+                let prefix = ""
+                let route = output_path(child)
+                for index in 0..route.len() {
+                    if route.byte(index) == 47u8 { prefix.push("../") }
+                }
+                write_output(source, destination, live_markup(html, prefix))?
             }
             count = count + 1
         }
@@ -113,8 +118,11 @@ fn build(site: str) -> u64 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } 
     }
 
     rewrite_asset_tokens(output, assets)?
-    build_islands(std.path.join(site, "src/islands"), output)?
-    build_actions(std.path.join(site, "src/actions"), output)?
+    let has_islands = build_islands(std.path.join(site, "src/islands"), output)?
+    let has_actions = build_actions(std.path.join(site, "src/actions"), output)?
+    if has_islands || has_actions {
+        write_output(site, std.path.join(output, "_islands/loader.js"), ISLAND_LOADER)?
+    }
 
     if !std.sys.Fs.exists(dist)? {
         std.sys.Fs.rename(output, dist)?

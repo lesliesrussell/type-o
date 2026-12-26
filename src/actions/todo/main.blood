@@ -1,0 +1,420 @@
+namespace todo
+
+pub const PAGE_ROUTE: str = "/todo/"
+const ACTION_URL: str = "/_actions/todo"
+const STORE: str = ".type-o-todo.json"
+
+@derive(std.Json)
+struct Task {
+    title: str,
+    done: bool,
+    doing: bool = false,
+    project: str = "",
+    priority: str = "normal",
+    due: str = "",
+    notes: str = "",
+}
+
+@derive(std.Json)
+struct Board {
+    revision: u64,
+    tasks: Vec<Task>,
+}
+
+struct Command {
+    kind: str,
+    task: Task,
+    stage: str,
+    query: str,
+    scope: str,
+    filter: str,
+    index: u64,
+    revision: u64,
+}
+
+@derive(std.Json, type_o_forms.Fields)
+pub struct Input {
+    @type_o_forms.Fields(context) live: bool = false,
+    @type_o_forms.Fields(context) read: bool = false,
+    @type_o_forms.Fields(binding: "operation", max_bytes: 12) op: str = "view",
+    @type_o_forms.Fields(binding: "title", max_bytes: 480) title: str = "",
+    @type_o_forms.Fields(binding: "project", max_bytes: 160) project: str = "",
+    @type_o_forms.Fields(binding: "priority", max_bytes: 8) priority: str = "normal",
+    @type_o_forms.Fields(binding: "due", max_bytes: 10) due: str = "",
+    @type_o_forms.Fields(binding: "notes", max_bytes: 1280) notes: str = "",
+    @type_o_forms.Fields(binding: "stage", max_bytes: 8) stage: str = "",
+    @type_o_forms.Fields(binding: "search", query, max_bytes: 320) query: str = "",
+    @type_o_forms.Fields(binding: "project-filter", query, max_bytes: 160) scope: str = "",
+    @type_o_forms.Fields(binding: "status-filter", query, max_bytes: 8) filter: str = "all",
+    @type_o_forms.Fields(binding: "index") index: u64 = std.u64.MAX,
+    @type_o_forms.Fields(binding: "revision", query) revision: u64 = std.u64.MAX,
+}
+
+struct FormNames {
+    op: str,
+    title: str,
+    project: str,
+    priority: str,
+    due: str,
+    notes: str,
+    stage: str,
+    query: str,
+    scope: str,
+    filter: str,
+    index: str,
+    revision: str,
+}
+
+fn form_names() -> FormNames fails { std.json.Bad, std.NotFound } {
+    let bindings = type_o_forms.form_bindings(Input {})?
+    FormNames {
+        op: type_o_forms.find_binding(bindings, "operation")?.name.clone(),
+        title: type_o_forms.find_binding(bindings, "title")?.name.clone(),
+        project: type_o_forms.find_binding(bindings, "project")?.name.clone(),
+        priority: type_o_forms.find_binding(bindings, "priority")?.name.clone(),
+        due: type_o_forms.find_binding(bindings, "due")?.name.clone(),
+        notes: type_o_forms.find_binding(bindings, "notes")?.name.clone(),
+        stage: type_o_forms.find_binding(bindings, "stage")?.name.clone(),
+        query: type_o_forms.find_binding(bindings, "search")?.name.clone(),
+        scope: type_o_forms.find_binding(bindings, "project-filter")?.name.clone(),
+        filter: type_o_forms.find_binding(bindings, "status-filter")?.name.clone(),
+        index: type_o_forms.find_binding(bindings, "index")?.name.clone(),
+        revision: type_o_forms.find_binding(bindings, "revision")?.name.clone(),
+    }
+}
+
+@derive(std.Json)
+struct FieldIssue {
+    field: str,
+    message: str,
+}
+
+@derive(std.Json)
+struct Patch {
+    id: str,
+    html: str,
+}
+
+@derive(std.Json)
+struct Page {
+    status: u64 = 200,
+    issue: Option<FieldIssue> = .None,
+    html: str = "",
+    patches: Vec<Patch> = [],
+}
+
+fn action_command(input: Input) -> Command {
+    let filter = match input.filter {
+        "open" | "doing" | "high" | "done" => input.filter.clone(),
+        _ => "all",
+    }
+    Command {
+        kind: input.op.clone(),
+        task: Task {
+            title: input.title.trim(),
+            done: false,
+            project: input.project.trim(),
+            priority: input.priority.clone(),
+            due: input.due.clone(),
+            notes: input.notes.trim(),
+        },
+        stage: input.stage.clone(),
+        query: input.query.trim(),
+        scope: input.scope.clone(),
+        filter,
+        index: input.index,
+        revision: input.revision,
+    }
+}
+
+fn escape(text: str) -> str {
+    text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        .replace("\"", "&quot;").replace("'", "&#39;")
+}
+
+fn load() -> Board needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    if std.sys.Fs.exists(STORE)? {
+        return std.json.decode<Board>(std.sys.Fs.read_text(STORE)?)?
+    }
+    Board { revision: 0, tasks: [
+        Task { title: "Sketch the first version", done: true, project: "Studio" },
+        Task { title: "Pick one thing to ship today", done: false, doing: true, project: "Studio", priority: "high", notes: "Choose the smallest useful release and write down what it will include." },
+        Task { title: "Make room for a walk", done: false, project: "Personal", priority: "low" },
+    ] }
+}
+
+fn priority_option(value: str, label: str, current: str) -> str {
+    let selected = if value == current { " selected" } else { "" }
+    "<option value=\"$value\"${selected}>$label</option>"
+}
+
+fn error_slot(name: str, id: str) -> str {
+    "<span id=\"$id\" data-live-error=\"$name\" role=\"alert\"></span>"
+}
+
+fn fields(task: Task, names: FormNames, prefix: str) -> str {
+    let top = "<label class=\"wide\">Task<input name=\"${names.title}\" aria-describedby=\"$prefix-title-error\" placeholder=\"What needs doing?\" value=\"${escape(task.title)}\" maxlength=\"120\" required>${error_slot(names.title, "$prefix-title-error")}</label>"
+    let project = "<label>Project<input name=\"${names.project}\" aria-describedby=\"$prefix-project-error\" placeholder=\"e.g. Studio\" value=\"${escape(task.project)}\" maxlength=\"40\">${error_slot(names.project, "$prefix-project-error")}</label>"
+    let date = "<label>Due date<input name=\"${names.due}\" aria-describedby=\"$prefix-due-error\" type=\"date\" value=\"${escape(task.due)}\">${error_slot(names.due, "$prefix-due-error")}</label>"
+    let high = priority_option("high", "High", task.priority)
+    let normal = priority_option("normal", "Normal", task.priority)
+    let low = priority_option("low", "Low", task.priority)
+    let priority = "<label>Priority<select name=\"${names.priority}\" aria-describedby=\"$prefix-priority-error\">$normal$high$low</select>${error_slot(names.priority, "$prefix-priority-error")}</label>"
+    let notes = "<label class=\"wide\">Notes<textarea name=\"${names.notes}\" aria-describedby=\"$prefix-notes-error\" rows=\"2\" maxlength=\"320\" placeholder=\"Context or next steps\">${escape(task.notes)}</textarea>${error_slot(names.notes, "$prefix-notes-error")}</label>"
+    "$top$project$date$priority$notes"
+}
+
+fn matches(task: Task, view: Command) -> bool {
+    if view.filter == "open" && task.done { return false }
+    if view.filter == "doing" && (!task.doing || task.done) { return false }
+    if view.filter == "done" && !task.done { return false }
+    if view.filter == "high" && (task.priority != "high" || task.done) { return false }
+    if !view.scope.is_empty() && view.scope != task.project { return false }
+    let haystack = std.text.ascii_lower_str("${task.title} ${task.project} ${task.notes}")
+    if view.query.is_empty() { return true }
+    let position = haystack.find(std.text.ascii_lower_str(view.query)) ?? haystack.len()
+    position < haystack.len()
+}
+
+fn task_card(task: Task, index: u64, context: str, names: FormNames) -> str {
+    let title = escape(task.title)
+    let active = if task.done { "true" } else { "false" }
+    let icon = if task.done { "✓" } else { "○" }
+    let hidden = "$context<input type=\"hidden\" name=\"${names.index}\" value=\"$index\">"
+    let html = "<li class=\"task-card\"><form class=\"task-head\" data-live-form method=\"post\" action=\"$ACTION_URL\">$hidden"
+    html.push("<button class=\"toggle\" name=\"${names.op}\" value=\"toggle\" aria-pressed=\"$active\" aria-label=\"Completed: $title\">$icon</button><span class=\"task-title\">$title</span>")
+    let progress = if task.doing { "Return to queue" } else { "Start" }
+    if !task.done {
+        html.push("<button class=\"quiet\" name=\"${names.op}\" value=\"progress\">$progress</button>")
+    }
+    html.push("<button class=\"delete\" name=\"${names.op}\" value=\"delete\" aria-label=\"Delete: $title\">×</button></form>")
+    html.push("<div class=\"task-meta\">")
+    if !task.project.is_empty() { html.push("<span class=\"chip\">${escape(task.project)}</span>") }
+    if task.priority == "high" { html.push("<span class=\"chip high\">High priority</span>") }
+    if task.priority == "low" { html.push("<span class=\"chip\">Low priority</span>") }
+    if task.doing && !task.done { html.push("<span class=\"chip active\">In progress</span>") }
+    if !task.due.is_empty() {
+        let date = escape(task.due)
+        html.push("<time datetime=\"$date\">Due $date</time>")
+    }
+    html.push("</div>")
+    if !task.notes.is_empty() { html.push("<p class=\"task-notes\">${escape(task.notes)}</p>") }
+    let stage = if task.done { "done" } else if task.doing { "doing" } else { "queued" }
+    let queued = priority_option("queued", "Queued", stage)
+    let doing = priority_option("doing", "In progress", stage)
+    let done = priority_option("done", "Done", stage)
+    html.push("<form class=\"move\" data-live-form method=\"post\" action=\"$ACTION_URL\">$hidden<input type=\"hidden\" name=\"${names.op}\" value=\"move\">")
+    html.push("<span class=\"drag-handle\" data-live-drag aria-hidden=\"true\" title=\"Drag $title\">⠿</span><label><span class=\"sr-only\">Stage: $title</span><select name=\"${names.stage}\">$queued$doing$done</select></label><button class=\"quiet\">Move</button></form>")
+    html.push("<details class=\"edit\"><summary aria-label=\"Edit: $title\">Edit details</summary>")
+    html.push("<form class=\"editor\" data-live-form method=\"post\" action=\"$ACTION_URL\">$hidden${fields(task, names, "task-$index")}<button name=\"${names.op}\" value=\"edit\">Save changes</button></form></details></li>")
+    html
+}
+
+struct PlannerStats {
+    done: u64,
+    doing: u64,
+    high: u64,
+    projects: Vec<str>,
+}
+
+fn planner_stats(tasks: Vec<Task>) -> PlannerStats {
+    let done = 0u64
+    let doing = 0u64
+    let high = 0u64
+    let projects: Vec<str> = []
+    for task in tasks {
+        if task.done { done = done + 1 }
+        if task.doing && !task.done { doing = doing + 1 }
+        if task.priority == "high" && !task.done { high = high + 1 }
+        if !task.project.is_empty() && !projects.contains(task.project) {
+            projects.push(task.project.clone())
+        }
+    }
+    PlannerStats { done, doing, high, projects }
+}
+
+fn form_context(view: Command, revision: u64, names: FormNames) -> str {
+    let filter = view.filter
+    let query = escape(view.query)
+    let scope = escape(view.scope)
+    "<input type=\"hidden\" name=\"${names.filter}\" value=\"$filter\"><input type=\"hidden\" name=\"${names.query}\" value=\"$query\"><input type=\"hidden\" name=\"${names.scope}\" value=\"$scope\"><input type=\"hidden\" name=\"${names.revision}\" value=\"$revision\">"
+}
+
+fn task_panel(tasks: Vec<Task>, revision: u64, view: Command, summary: PlannerStats, names: FormNames) -> str {
+    let filter = view.filter
+    let query = escape(view.query)
+    let scope = escape(view.scope)
+    let common = form_context(view, revision, names)
+    let html = "<section id=\"task-panel\" class=\"panel\" aria-labelledby=\"tasks\"><h2 id=\"tasks\" tabindex=\"-1\" data-live-focus>Task list</h2>"
+    html.push("<form class=\"search\" data-live-form method=\"get\" action=\"$PAGE_ROUTE\"><input type=\"hidden\" name=\"${names.revision}\" value=\"$revision\"><input type=\"hidden\" name=\"${names.filter}\" value=\"$filter\"><label>Search<input id=\"task-search\" data-live-search name=\"${names.query}\" type=\"search\" value=\"$query\" maxlength=\"80\" placeholder=\"Task, project or notes\"></label><label>Project<select name=\"${names.scope}\"><option value=\"\">All projects</option>")
+    for project in summary.projects {
+        let selected = if view.scope == project { " selected" } else { "" }
+        let label = escape(project)
+        html.push("<option value=\"$label\"${selected}>$label</option>")
+    }
+    html.push("</select></label><button class=\"quiet\">Apply</button></form>")
+    html.push("<form class=\"filters planner-filters\" data-live-form method=\"get\" action=\"$PAGE_ROUTE\" aria-label=\"Filter tasks\"><input type=\"hidden\" name=\"${names.revision}\" value=\"$revision\"><input type=\"hidden\" name=\"${names.query}\" value=\"$query\"><input type=\"hidden\" name=\"${names.scope}\" value=\"$scope\">")
+    for tab in ["all", "open", "doing", "high", "done"] {
+        let label = match tab { "all" => "All", "open" => "Open", "doing" => "In progress", "high" => "High", _ => "Done" }
+        let pressed = if filter == tab { "true" } else { "false" }
+        html.push("<button name=\"${names.filter}\" value=\"$tab\" aria-pressed=\"$pressed\">$label</button>")
+    }
+    html.push("</form><div class=\"drop-board\" aria-hidden=\"true\">")
+    html.push("<span data-live-drop=\"${names.stage}\" data-live-value=\"queued\">Queued</span><span data-live-drop=\"${names.stage}\" data-live-value=\"doing\">In progress</span><span data-live-drop=\"${names.stage}\" data-live-value=\"done\">Done</span></div><ul class=\"tasks\">")
+    let index = 0u64
+    let visible = false
+    for task in tasks {
+        if matches(task, view) {
+            visible = true
+            html.push(task_card(task, index, common, names))
+        }
+        index = index + 1
+    }
+    if !visible { html.push("<li class=\"empty\">No tasks in this view.</li>") }
+    html.push("</ul>")
+    if summary.done > 0 {
+        html.push("<form class=\"clear\" data-live-form method=\"post\" action=\"$ACTION_URL\">$common<button name=\"${names.op}\" value=\"clear\">Clear all completed</button></form>")
+    }
+    html.push("</section>")
+    html
+}
+
+fn render(tasks: Vec<Task>, revision: u64, view: Command, notice: str, names: FormNames) -> str {
+    let summary = planner_stats(tasks)
+    let total = tasks.len()
+    let open = total - summary.done
+    let common = form_context(view, revision, names)
+    let html = r#"<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Daymark — Planner</title><link rel="stylesheet" href="/todo.css"></head>
+<body class="daymark"><main class="board planner" id="daymark" data-live-region>
+"#
+    html.push("<header class=\"top\"><a class=\"brand\" href=\"$PAGE_ROUTE\"><span aria-hidden=\"true\">✳</span> Daymark</a><a href=\"/\">type-o ↗</a></header>")
+    html.push("<section class=\"hero\"><div><h1>Work planner<span>.</span></h1></div><div class=\"meter\"><strong>${summary.done}<span> / $total</span></strong><label for=\"progress\">Tasks completed</label><progress id=\"progress\" value=\"${summary.done}\" max=\"${if total == 0 { 1 } else { total }}\">${summary.done} of $total</progress></div></section>")
+    html.push("<dl class=\"stats\"><div><dt>Open</dt><dd>$open</dd></div><div><dt>In progress</dt><dd>${summary.doing}</dd></div><div><dt>High priority</dt><dd>${summary.high}</dd></div><div><dt>Projects</dt><dd>${summary.projects.len()}</dd></div></dl>")
+    html.push("<p class=\"live-status\" data-live-status role=\"status\"></p>")
+    if !notice.is_empty() { html.push("<p class=\"notice\" data-live-feedback role=\"status\">${escape(notice)}</p>") }
+    html.push("<div class=\"workspace\"><aside class=\"panel compose\"><h2>New task</h2><form class=\"editor\" data-live-form method=\"post\" action=\"$ACTION_URL\">$common<div class=\"compose-fields\" data-live-preserve=\"new-task\">${fields(Task { title: "", done: false }, names, "new")}</div><button class=\"launch\" name=\"${names.op}\" value=\"add\">Add task <span aria-hidden=\"true\">+</span></button></form></aside>")
+    html.push(task_panel(tasks, revision, view, summary, names))
+    html.push("</div></main><!-- type-o:live --></body></html>\n")
+    html
+}
+
+fn task_issue(task: Task, names: FormNames) -> Option<FieldIssue> {
+    if task.title.is_empty() {
+        return .Some(FieldIssue { field: names.title.clone(), message: "Enter a task title." })
+    }
+    if task.priority != "high" && task.priority != "normal" && task.priority != "low" {
+        return .Some(FieldIssue { field: names.priority.clone(), message: "Choose a priority." })
+    }
+    if task.due.is_empty() { return .None }
+    let valid_date = try {
+        let date = std.time.parse_date(task.due)?
+        std.time.format_date(date) == task.due
+    } catch { std.Malformed { .. } => false }
+    if valid_date { .None } else {
+        .Some(FieldIssue { field: names.due.clone(), message: "Enter a valid due date." })
+    }
+}
+
+pub fn main() needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, std.NotFound } {
+    let input = std.json.decode<Input>(std.sys.Stdio.read_all_bytes(49152)?.to_str()?)?
+    let command = action_command(input)
+    let names = form_names()?
+    let board = load()?
+    let tasks = board.tasks
+    let revision = board.revision
+    let notice = ""
+    let issue: Option<FieldIssue> = .None
+    if !input.read && command.kind != "view" {
+        if command.revision != revision {
+            notice = "The board changed. Try again from this updated view."
+        } else {
+            let changed = true
+            match command.kind {
+                "add" => {
+                    issue = task_issue(command.task, names)
+                    if issue.is_some() {
+                        changed = false
+                    } else {
+                        tasks.push(command.task.clone())
+                        command.filter = "all"
+                        command.query = ""
+                        command.scope = ""
+                    }
+                },
+                "toggle" => {
+                    if command.index < tasks.len() {
+                        let task = tasks[command.index].clone()
+                        task.done = !task.done
+                        task.doing = false
+                        tasks[command.index] = task
+                    } else { changed = false }
+                },
+                "progress" => {
+                    if command.index < tasks.len() && !tasks[command.index].done {
+                        let task = tasks[command.index].clone()
+                        task.doing = !task.doing
+                        tasks[command.index] = task
+                    } else { changed = false }
+                },
+                "move" => {
+                    let stage = command.stage
+                    if command.index < tasks.len() && (stage == "queued" || stage == "doing" || stage == "done") {
+                        let task = tasks[command.index].clone()
+                        task.done = stage == "done"
+                        task.doing = stage == "doing"
+                        tasks[command.index] = task
+                    } else { changed = false }
+                },
+                "edit" => {
+                    issue = task_issue(command.task, names)
+                    if issue.is_some() {
+                        changed = false
+                    } else if command.index < tasks.len() {
+                        let previous = tasks[command.index]
+                        command.task.done = previous.done
+                        command.task.doing = previous.doing
+                        tasks[command.index] = command.task.clone()
+                    } else { changed = false }
+                },
+                "delete" => {
+                    if command.index < tasks.len() { let _ = tasks.remove(command.index)? } else { changed = false }
+                },
+                "clear" => {
+                    let remaining: Vec<Task> = []
+                    for task in tasks {
+                        if !task.done { remaining.push(task.clone()) }
+                    }
+                    tasks = remaining
+                },
+                _ => { changed = false },
+            }
+            if changed {
+                revision = revision + 1
+                let updated = Board { revision, tasks: tasks.clone() }
+                std.sys.write_text(".type-o-todo.tmp", std.json.encode(updated))?
+                std.sys.Fs.rename(".type-o-todo.tmp", STORE)?
+            }
+        }
+    }
+    let page = if issue is .Some(field) {
+        Page { status: 422, issue: .Some(field.clone()), html: render(tasks, revision, command, field.message, names) }
+    } else if input.live && command.kind == "view" && command.revision == revision {
+        let panel = task_panel(tasks, revision, command, planner_stats(tasks), names)
+        Page { patches: [Patch { id: "task-panel", html: panel }] }
+    } else {
+        Page { html: render(tasks, revision, command, notice, names) }
+    }
+    std.sys.Stdio.write_out(std.json.encode(page))?
+}
+
+test "filters imported tasks and validates planner dates" {
+    let task = Task { title: "Review layouts", done: false, doing: true, project: "Studio", due: "2028-02-29" }
+    let names = form_names()?
+    assert task_issue(task, names).is_none()
+    assert matches(task, action_command(Input { filter: "doing", query: "LAYOUTS", scope: "Studio" }))
+    assert !matches(task, action_command(Input { filter: "done" }))
+    assert task_issue(Task { title: "Review layouts", done: false, due: "2027-02-29" }, names).is_some()
+}

@@ -1,0 +1,320 @@
+namespace type_o
+
+@derive(std.Json)
+struct ActionField {
+    name: str,
+    type: str = "text",
+    required: bool = false,
+    query: bool = false,
+    path: bool = false,
+    max_bytes: u64 = 8192,
+}
+
+@derive(std.Json)
+struct ActionSpec {
+    page: str = "",
+    pages: Vec<str> = [],
+    response: str = "html",
+    execution: str = "serial",
+    fragments: bool = false,
+    live_queries: bool = false,
+    authenticated: bool = false,
+    fields: Vec<ActionField> = [],
+}
+
+@derive(std.Json)
+struct ActionPage {
+    path: str,
+    action: str,
+    literals: u64 = 0,
+}
+
+@derive(std.Json)
+struct FormIssue {
+    field: str,
+    message: str,
+}
+
+fn action_spec_path(directory: str, name: str) -> str {
+    std.path.join(directory, ".$name.json")
+}
+
+struct PathValue {
+    name: str,
+    value: str,
+}
+
+@derive(std.Json)
+struct ActionPatch {
+    id: str,
+    mode: str = "replace",
+    html: str,
+}
+
+@derive(std.Json)
+struct ActionResponse {
+    status: u64 = 200,
+    issue: Option<FormIssue> = .None,
+    html: str = "",
+    patches: Vec<ActionPatch> = [],
+    reset: bool = false,
+}
+
+@derive(std.Json)
+struct LivePatches {
+    patches: Vec<ActionPatch>,
+    reset: bool,
+}
+
+fn valid_patches(patches: Vec<ActionPatch>) -> bool {
+    let seen: Vec<str> = []
+    for patch in patches {
+        if !is_slug(patch.id) || patch.html.trim().is_empty() || seen.contains(patch.id) ||
+            (patch.mode != "replace" && patch.mode != "prepend" && patch.mode != "append") {
+            return false
+        }
+        seen.push(patch.id.clone())
+    }
+    !seen.is_empty()
+}
+
+fn route_parts(url: str) -> Vec<str> {
+    if url == "/" { return [] }
+    url[1..url.len() - 1].clone().split("/")
+}
+
+fn route_parameter(segment: str) -> str {
+    if segment.len() > 2 && segment.starts_with("[") && segment.ends_with("]") {
+        return segment[1..segment.len() - 1].clone()
+    }
+    ""
+}
+
+fn action_routes(spec: ActionSpec) -> Vec<str> {
+    let pages = spec.pages.clone()
+    if !spec.page.is_empty() { pages.push(spec.page.clone()) }
+    pages
+}
+
+fn route_literal_count(parts: Vec<str>) -> u64 {
+    let count = 0u64
+    for part in parts {
+        if route_parameter(part).is_empty() { count = count + 1 }
+    }
+    count
+}
+
+fn routes_overlap(first: str, second: str) -> bool {
+    let left = route_parts(first)
+    let right = route_parts(second)
+    if left.len() != right.len() { return false }
+    for index in 0..left.len() {
+        if left[index] != right[index] && route_parameter(left[index]).is_empty() &&
+            route_parameter(right[index]).is_empty() {
+            return false
+        }
+    }
+    true
+}
+
+fn match_action_path(pattern: str, raw_path: str) -> Option<Vec<PathValue>> fails { std.Malformed } {
+    if !raw_path.starts_with("/") || !raw_path.ends_with("/") || raw_path.contains("//") { return .None }
+    let pattern_parts = route_parts(pattern)
+    let parts = route_parts(raw_path)
+    if parts.len() != pattern_parts.len() { return .None }
+    let values: Vec<PathValue> = []
+    for index in 0..parts.len() {
+        let segment = ""
+        std.enc.push_percent_decode(mut segment, parts[index])?
+        if segment.contains("/") || segment.contains("\\") || segment == "." || segment == ".." {
+            return .None
+        }
+        for offset in 0..segment.len() {
+            if segment.byte(offset) < 32u8 || segment.byte(offset) == 127u8 { return .None }
+        }
+        let name = route_parameter(pattern_parts[index])
+        if name.is_empty() {
+            if segment != pattern_parts[index] { return .None }
+        } else {
+            values.push(PathValue { name, value: segment })
+        }
+    }
+    .Some(values)
+}
+
+fn read_action_spec(path: str) -> ActionSpec needs { std.sys.Fs } fails { BuildError, std.sys.IoError } {
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.Malformed { .. } => fail BuildError { path: path.clone(), message: "Expected UTF-8 action metadata" },
+        _ => ?
+    }
+    decode_action_spec(text, path)?
+}
+
+fn decode_action_spec(text: str, path: str) -> ActionSpec fails { BuildError } {
+    let spec = try { std.json.decode<ActionSpec>(text)? } catch {
+        std.json.Bad { .. } => fail BuildError { path: path.clone(), message: "Invalid action metadata" }
+    }
+    if spec.response != "html" && spec.response != "page" {
+        fail BuildError { path: path.clone(), message: "Expected an html or page action response" }
+    }
+    if spec.execution != "serial" && spec.execution != "parallel" && spec.execution != "worker" {
+        fail BuildError { path: path.clone(), message: "Expected serial, parallel, or worker execution" }
+    }
+    if spec.execution == "worker" && spec.response != "page" {
+        fail BuildError { path: path.clone(), message: "Worker execution requires a page action response" }
+    }
+    if spec.fragments && spec.response != "page" {
+        fail BuildError { path: path.clone(), message: "Fragments require a page action response" }
+    }
+    if spec.live_queries && (!spec.fragments || action_routes(spec).is_empty()) {
+        fail BuildError { path: path.clone(), message: "Live queries require fragments and an action route" }
+    }
+    for url in action_routes(spec) {
+        if !url.starts_with("/") || !url.ends_with("/") || url.contains("//") {
+            fail BuildError { path: path.clone(), message: "Expected a route such as /projects/[id]/" }
+        }
+        let parameters: Vec<str> = []
+        for part in route_parts(url) {
+            let parameter = route_parameter(part)
+            if parameter.is_empty() {
+                if !is_slug(part) {
+                    fail BuildError { path: path.clone(), message: "Invalid route segment: $part" }
+                }
+            } else {
+                let declared = false
+                for field in spec.fields {
+                    if field.name == parameter && field.path { declared = true }
+                }
+                if !declared || parameters.contains(parameter) {
+                    fail BuildError { path: path.clone(), message: "Invalid or repeated route parameter: $parameter" }
+                }
+                parameters.push(parameter)
+            }
+        }
+    }
+    let seen: Vec<str> = []
+    for field in spec.fields {
+        if !is_slug(field.name) || field.name == "actor" || (spec.fragments && field.name == "live") ||
+            (spec.live_queries && field.name == "read") || seen.contains(field.name) ||
+            (field.type != "text" && field.type != "u64") || field.max_bytes > 8192 ||
+            (field.path && (field.query || field.required)) {
+            fail BuildError { path: path.clone(), message: "Invalid or repeated field: ${field.name}" }
+        }
+        seen.push(field.name.clone())
+    }
+    spec
+}
+
+fn form_field(spec: ActionSpec, name: str) -> Option<ActionField> {
+    for field in spec.fields {
+        if field.name == name { return .Some(field.clone()) }
+    }
+    .None
+}
+
+fn encoded_field(field: ActionField, value: str) -> str fails { FormIssue } {
+    let name = field.name
+    if value.len() > field.max_bytes {
+        fail FormIssue { field: name.clone(), message: "Enter no more than ${field.max_bytes} bytes." }
+    }
+    if field.required && value.trim().is_empty() {
+        fail FormIssue { field: name.clone(), message: "This field is required." }
+    }
+    if field.type == "u64" {
+        let number = try { std.num.parse_u64(value)? } catch {
+            std.Malformed { .. } | std.Overflow { .. } =>
+                fail FormIssue { field: name.clone(), message: "Enter an unsigned integer." }
+        }
+        return "$number"
+    }
+    std.json.encode(value)
+}
+
+fn typed_form(input: str, spec: ActionSpec, query: bool, captures: Vec<PathValue> = []) -> str fails { FormIssue, std.Malformed } {
+    let seen: Vec<str> = []
+    let json = "{"
+    for capture in captures {
+        let .Some(field) = form_field(spec, capture.name) else {
+            fail FormIssue { field: capture.name.clone(), message: "Unknown route parameter." }
+        }
+        let value = encoded_field(field, capture.value)?
+        if !seen.is_empty() { json.push(",") }
+        json.push("${std.json.encode(capture.name.clone())}:$value")
+        seen.push(capture.name.clone())
+    }
+    for pair in input.split("&") {
+        if pair.is_empty() { continue }
+        let split = pair.find("=") ?? pair.len()
+        let name = ""
+        std.enc.push_percent_decode_form(mut name, pair[0..split])?
+        if seen.contains(name) { fail FormIssue { field: name, message: "Submit this field once." } }
+        let .Some(field) = form_field(spec, name) else {
+            fail FormIssue { field: name, message: "Unexpected field." }
+        }
+        if field.path || (query && !field.query) {
+            fail FormIssue { field: name, message: "Unexpected field." }
+        }
+        let value = ""
+        if split < pair.len() { std.enc.push_percent_decode_form(mut value, pair[split + 1..pair.len()])? }
+        let encoded = encoded_field(field, value)?
+        if !seen.is_empty() { json.push(",") }
+        json.push("${std.json.encode(name.clone())}:$encoded")
+        seen.push(name)
+    }
+    for field in spec.fields {
+        if !query && field.required && !seen.contains(field.name) {
+            fail FormIssue { field: field.name.clone(), message: "This field is required." }
+        }
+    }
+    json.push("}")
+    json
+}
+
+const LIVE_MARKER: str = "<!-- type-o:live -->"
+
+fn live_markup(html: str, prefix: str) -> str {
+    let offset = html.find(LIVE_MARKER) ?? html.len()
+    if offset == html.len() { return html.clone() }
+    let tag = "<script type=\"module\" src=\"${prefix}_islands/loader.js\"></script>"
+    let following = html[offset + LIVE_MARKER.len()..html.len()].clone().replace(LIVE_MARKER, "")
+    "${html[0..offset]}$tag$following"
+}
+
+test "typed action declarations decode text, integers and query fields" {
+    let spec = ActionSpec { fields: [
+        ActionField { name: "title", query: true },
+        ActionField { name: "index", type: "u64" },
+    ] }
+    assert typed_form("title=R%26D+notes&index=7", spec, false)? == "{\"title\":\"R&D notes\",\"index\":7}"
+    let failed = try { let _ = typed_form("index=7", spec, true)?; false } catch {
+        FormIssue { .. } => true,
+        _ => ?
+    }
+    assert failed
+    assert live_markup("<body><!-- type-o:live --><!-- type-o:live --></body>", "../") ==
+        "<body><script type=\"module\" src=\"../_islands/loader.js\"></script></body>"
+}
+
+test "typed route captures cannot be supplied by a form or query" {
+    let spec = ActionSpec { fields: [ActionField { name: "id", type: "u64", path: true }] }
+    let captures = match_action_path("/notes/[id]/", "/notes/%31/")? ?? []
+    assert typed_form("", spec, true, captures)? == "{\"id\":1}"
+    assert match_action_path("/notes/[id]/", "/notes/a%2Fb/")?.is_none()
+    assert match_action_path("/notes/[id]/", "/notes/%2e%2e/")?.is_none()
+    let rejected = try { let _ = typed_form("id=8", spec, true, captures)?; false } catch {
+        FormIssue { .. } => true,
+        _ => ?
+    }
+    assert rejected
+    assert routes_overlap("/notes/[id]/", "/[section]/recent/")
+    assert !routes_overlap("/notes/[id]/", "/projects/[id]/")
+    assert route_literal_count(route_parts("/notes/recent/")) > route_literal_count(route_parts("/notes/[id]/"))
+}
+
+test "live patches require unique targets and supported operations" {
+    let insert = ActionPatch { id: "notes", mode: "prepend", html: "<li>New note</li>" }
+    assert valid_patches([insert.clone()])
+    assert !valid_patches([insert.clone(), insert])
+    assert valid_patches([ActionPatch { id: "notes", mode: "append", html: "<li>New note</li>" }])
+    assert !valid_patches([ActionPatch { id: "notes", mode: "unknown", html: "<li>New note</li>" }])
+}

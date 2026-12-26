@@ -1,0 +1,89 @@
+namespace type_o_forms
+
+pub struct FieldOptions {
+    query: bool = false,
+    path: bool = false,
+    required: bool = false,
+    max_bytes: i64 = 8192,
+    binding: str = "",
+    context: bool = false,
+}
+
+@deriver(derive_fields, attrs: FieldOptions)
+pub trait Fields {
+    fn fields_json(input: Self) -> str from {};
+}
+
+pub fn derive_fields(schema: std.meta.Schema) -> std.meta.DerivePlan {
+    try {
+        let json = "["
+        let bindings: Vec<str> = []
+        for field in schema.fields() {
+            if std.meta.attr_bool(field.attrs, "context")? { continue }
+            let kind = match std.meta.ty_node(schema, field.ty) {
+                .Str => "text",
+                .Scalar { kind: .U64 } => "u64",
+                _ => fail std.meta.Refused { field: field.name.clone(), reason: "Action fields support str and u64" },
+            }
+            let limit = std.meta.attr_int(field.attrs, "max_bytes", 8192)?
+            let query = std.meta.attr_bool(field.attrs, "query")?
+            let path = std.meta.attr_bool(field.attrs, "path")?
+            let required = std.meta.attr_bool(field.attrs, "required")? || (!path && field.default is .Required)
+            let binding = std.meta.attr_str(field.attrs, "binding", "")?
+            if !binding.is_empty() {
+                for index in 0..binding.len() {
+                    let byte = binding.byte(index)
+                    if !((byte >= 97u8 && byte <= 122u8) || (byte >= 48u8 && byte <= 57u8) || byte == 45u8) {
+                        fail std.meta.Refused { field: field.name.clone(), reason: "Use a lowercase binding slug" }
+                    }
+                }
+                if bindings.contains(binding) {
+                    fail std.meta.Refused { field: field.name.clone(), reason: "Duplicate action binding" }
+                }
+                bindings.push(binding.clone())
+            }
+            if json.len() > 1 { json.push(",") }
+            json.push("{\"name\":\"${field.name}\",\"type\":\"$kind\",\"query\":$query,\"path\":$path,\"required\":$required,\"max_bytes\":$limit,\"binding\":\"$binding\"}")
+        }
+        json.push("]")
+        let builder = std.meta.builder(schema)
+        let body = std.meta.str_lit(mut builder, json)
+        std.meta.emit_one(builder, "fields_json", .Default, body)
+    } catch {
+        std.meta.Refused { field, reason } => .Refuse { field, reason }
+    }
+}
+
+@derive(std.Json)
+pub struct Contract {
+    page: str = "",
+    pages: Vec<str> = [],
+    response: str = "html",
+    execution: str = "serial",
+    fragments: bool = false,
+    live_queries: bool = false,
+    authenticated: bool = false,
+    @std.Json(raw) fields: str,
+}
+
+@derive(std.Json)
+pub struct Binding {
+    name: str,
+    binding: str,
+    required: bool,
+}
+
+pub fn form_binding<T: Fields>(input: T, binding: str) -> Binding fails { std.json.Bad, std.NotFound } {
+    find_binding(form_bindings(input)?, binding)?
+}
+
+pub fn form_bindings<T: Fields>(input: T) -> Vec<Binding> fails { std.json.Bad } {
+    std.json.decode<Vec<Binding>>(input.fields_json())?
+}
+
+pub fn find_binding(fields: Vec<Binding>, binding: str) -> Binding fails { std.NotFound } {
+    for field in fields {
+        if field.binding == binding { return field.clone() }
+    }
+    fail std.NotFound {}
+}

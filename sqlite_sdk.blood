@@ -1,0 +1,295 @@
+namespace type_o
+
+const SQLITE_API_SOURCE: str = r#"namespace type_o_sqlite
+
+pub extern service Native {
+    fn open(path: std.ffi.CStr, create: i32, @ptr mut out: [u64]) -> i32 = "type_o_sqlite_open";
+    fn close(db: u64) = "type_o_sqlite_close";
+    fn busy(db: u64, ms: i32) -> i32 = "type_o_sqlite_busy";
+    fn prepare(db: u64, @ptr sql: [u8], size: u64, @ptr mut out: [u64]) -> i32 = "type_o_sqlite_prepare";
+    fn finalize(stmt: u64) = "type_o_sqlite_finalize";
+    fn parameter_count(stmt: u64) -> i32 = "type_o_sqlite_parameter_count";
+    fn bind_null(stmt: u64, pos: i32) -> i32 = "type_o_sqlite_bind_null";
+    fn bind_int(stmt: u64, pos: i32, value: i64) -> i32 = "type_o_sqlite_bind_int";
+    fn bind_real(stmt: u64, pos: i32, value: f64) -> i32 = "type_o_sqlite_bind_real";
+    fn bind_text(stmt: u64, pos: i32, @ptr bytes: [u8], size: u64) -> i32 = "type_o_sqlite_bind_text";
+    fn bind_blob(stmt: u64, pos: i32, @ptr bytes: [u8], size: u64) -> i32 = "type_o_sqlite_bind_blob";
+    fn autocommit(db: u64) -> i32 = "type_o_sqlite_autocommit";
+    fn step(stmt: u64) -> i32 = "type_o_sqlite_step";
+    fn columns(stmt: u64) -> i32 = "type_o_sqlite_columns";
+    fn column_type(stmt: u64, index: i32) -> i32 = "type_o_sqlite_type";
+    fn column_int(stmt: u64, index: i32) -> i64 = "type_o_sqlite_int";
+    fn column_real(stmt: u64, index: i32) -> f64 = "type_o_sqlite_real";
+    fn column_size(stmt: u64, index: i32) -> i32 = "type_o_sqlite_size";
+    fn copy_column(stmt: u64, index: i32, @ptr mut out: [u8], size: u64) -> i32 = "type_o_sqlite_copy";
+}
+
+pub linear struct Connection { priv handle: u64 }
+
+pub struct Error {
+    operation: str,
+    code: i32,
+}
+
+pub enum Value {
+    Null,
+    Integer { value: i64 },
+    Real { value: f64 },
+    Text { value: str },
+    Blob { value: Vec<u8> },
+}
+
+pub struct Row { values: Vec<Value> }
+
+const OK: i32 = 0i32
+const ROW: i32 = 100i32
+const DONE: i32 = 101i32
+const MISMATCH: i32 = 20i32
+const RANGE: i32 = 25i32
+
+fn checked(code: i32, operation: str) fails { Error } {
+    if code != OK { fail Error { operation: operation.clone(), code } }
+}
+
+pub fn open(path: str, create: bool = false) -> Connection needs { Native } fails { Error } {
+    let out = [0u64]
+    provide { Arena } {
+        let cpath = try { std.ffi.CStr.from_str(path)? } catch {
+            std.Malformed { .. } => fail Error { operation: "database path", code: MISMATCH }
+        }
+        checked(Native.open(cpath, if create { 1i32 } else { 0i32 }, mut out), "open database")?
+    }
+    let connection = Connection { handle: out[0] }
+    errdefer close(move connection)
+    checked(Native.busy(connection.handle, 2000i32), "configure busy timeout")?
+    execute(connection, "PRAGMA foreign_keys = ON")?
+    move connection
+}
+
+pub fn close(move connection: Connection) needs { Native } {
+    let Connection { handle } = move connection
+    Native.close(handle)
+}
+
+fn prepare(database: Connection, sql: str) -> u64 needs { Native } fails { Error } {
+    let out = [0u64]
+    checked(Native.prepare(database.handle, sql, sql.len(), mut out), "prepare statement")?
+    out[0]
+}
+
+fn bind_values(statement: u64, values: Vec<Value>) needs { Native } fails { Error } {
+    if Native.parameter_count(statement).to_u64() != values.len() {
+        fail Error { operation: "bind parameter count", code: RANGE }
+    }
+    for index in 0..values.len() {
+        let position = (index + 1).to_i32()
+        let code = match values[index] {
+            .Null => Native.bind_null(statement, position),
+            .Integer { value } => Native.bind_int(statement, position, value),
+            .Real { value } => Native.bind_real(statement, position, value),
+            .Text { value } => Native.bind_text(statement, position, value, value.len()),
+            .Blob { value } => Native.bind_blob(statement, position, value.view_of(), value.len()),
+        }
+        checked(code, "bind parameter")?
+    }
+}
+
+pub fn execute(database: Connection, sql: str, values: Vec<Value> = []) needs { Native } fails { Error } {
+    let statement = prepare(database, sql)?
+    defer Native.finalize(statement)
+    if Native.columns(statement) != 0i32 {
+        fail Error { operation: "execute expected a statement without result columns", code: MISMATCH }
+    }
+    bind_values(statement, values)?
+    let code = Native.step(statement)
+    if code != DONE { fail Error { operation: "execute statement", code } }
+}
+
+fn column(statement: u64, position: i32) -> Value needs { Native } fails { Error } {
+    match Native.column_type(statement, position) {
+        1i32 => .Integer { value: Native.column_int(statement, position) },
+        2i32 => .Real { value: Native.column_real(statement, position) },
+        kind if kind == 3i32 || kind == 4i32 => {
+            let size = Native.column_size(statement, position).to_u64()
+            let bytes = std.bytes.Bytes.new()
+            bytes.resize(size, 0u8)
+            let buffer = bytes.slice_mut(0, size)
+            checked(Native.copy_column(statement, position, mut buffer, size), "copy result column")?
+            if kind == 4i32 {
+                .Blob { value: bytes.into_vec() }
+            } else {
+                let value = try { bytes.into_str()? } catch {
+                    std.Malformed { .. } => fail Error { operation: "decode result text", code: MISMATCH }
+                }
+                .Text { value }
+            }
+        },
+        5i32 => .Null,
+        _ => fail Error { operation: "read result column type", code: MISMATCH },
+    }
+}
+
+pub fn query(database: Connection, sql: str, values: Vec<Value> = []) -> Vec<Row> needs { Native } fails { Error } {
+    let statement = prepare(database, sql)?
+    defer Native.finalize(statement)
+    let count = Native.columns(statement).to_u64()
+    if count == 0 { fail Error { operation: "query expected result columns", code: MISMATCH } }
+    bind_values(statement, values)?
+    let rows: Vec<Row> = []
+    while true {
+        let code = Native.step(statement)
+        if code == DONE { return rows }
+        if code != ROW { fail Error { operation: "read statement", code } }
+        let columns: Vec<Value> = []
+        for index in 0..count { columns.push(column(statement, index.to_i32())?) }
+        rows.push(Row { values: columns })
+    }
+    rows
+}
+
+pub fn integer(row: Row, index: u64) -> i64 fails { Error } {
+    if index < row.values.len() && row.values[index] is .Integer { value } { return value }
+    fail Error { operation: "read integer column", code: MISMATCH }
+}
+
+pub fn text(row: Row, index: u64) -> str fails { Error } {
+    if index < row.values.len() && row.values[index] is .Text { value } { return value.clone() }
+    fail Error { operation: "read text column", code: MISMATCH }
+}
+
+pub fn transaction<T>(database: Connection, body: |Connection| -> Result<T, Error>) -> T needs { Native } fails { Error } {
+    execute(database, "BEGIN IMMEDIATE")?
+    try {
+        let result = body(database)?
+        execute(database, "COMMIT")?
+        result
+    } catch {
+        error => {
+            if Native.autocommit(database.handle) == 0i32 {
+                try { execute(database, "ROLLBACK")? } catch {
+                    Error { code, .. } => fail Error { operation: "rollback transaction", code }
+                }
+            }
+            fail error
+        }
+    }
+}
+
+test "binds SQLite values and rolls back failed transactions" {
+    provide { Native } {
+        let db = open(":memory:", true)?
+        defer close(move db)
+        execute(db, "CREATE TABLE sample (text TEXT UNIQUE, number INTEGER, ratio REAL, bits BLOB, optional TEXT)")?
+        let sample = "first 'quote'; DROP TABLE sample; --"
+        let params: Vec<Value> = [.Text { value: sample.clone() }, .Integer { value: -7 }, .Real { value: 1.5 }, .Blob { value: [0u8, 255u8] }, .Null]
+        execute(db, "INSERT INTO sample VALUES (?, ?, ?, ?, ?)", params)?
+        let rows = query(db, "SELECT * FROM sample WHERE text = ?", [.Text { value: sample.clone() }])?
+        assert rows.len() == 1
+        assert text(rows[0], 0)? == sample
+        assert integer(rows[0], 1)? == -7
+        assert rows[0].values[2] is .Real { value } && value == 1.5
+        assert rows[0].values[3] is .Blob { value } && value[1] == 255u8
+        assert rows[0].values[4] is .Null
+
+        let rejected = try {
+            transaction(db) { conn =>
+                try {
+                    execute(conn, "INSERT INTO sample (text) VALUES (?)", [.Text { value: "rolled back" }])?
+                    execute(conn, "INSERT INTO sample (text) VALUES (?)", [.Text { value: sample.clone() }])?
+                    .Ok(())
+                } catch { error => .Err(error) }
+            }?
+            false
+        } catch { Error { .. } => true }
+        assert rejected
+        assert query(db, "SELECT * FROM sample")?.len() == 1
+        execute(db, "INSERT INTO sample (text) VALUES (?)", [.Text { value: "" }])?
+        let empty = query(db, "SELECT text FROM sample WHERE text = ?", [.Text { value: "" }])?
+        assert empty.len() == 1 && text(empty[0], 0)? == ""
+        let missing_bind = try { let _ = query(db, "SELECT ?")?; false } catch { Error { .. } => true }
+        assert missing_bind
+        let second_statement = try { let _ = query(db, "SELECT 1; SELECT 2")?; false } catch { Error { .. } => true }
+        assert second_statement
+    }
+}
+"#
+
+const SQLITE_BRIDGE_SOURCE: str = r#"#include <limits.h>
+#include <sqlite3.h>
+#include <stdint.h>
+#include <string.h>
+
+#define DB(handle) ((sqlite3 *)(uintptr_t)(handle))
+#define STMT(handle) ((sqlite3_stmt *)(uintptr_t)(handle))
+
+int32_t type_o_sqlite_open(const char *path, int32_t create, uint64_t *out) {
+    sqlite3 *db = NULL;
+    int flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX;
+    if (create) flags |= SQLITE_OPEN_CREATE;
+    int result = sqlite3_open_v2(path, &db, flags, NULL);
+    if (result != SQLITE_OK) {
+        sqlite3_close_v2(db);
+        return result;
+    }
+    *out = (uint64_t)(uintptr_t)db;
+    return SQLITE_OK;
+}
+
+void type_o_sqlite_close(uint64_t db) { sqlite3_close_v2(DB(db)); }
+
+int32_t type_o_sqlite_busy(uint64_t db, int32_t ms) {
+    return sqlite3_busy_timeout(DB(db), ms);
+}
+
+int32_t type_o_sqlite_prepare(uint64_t db, const unsigned char *sql,
+                              uint64_t size, uint64_t *out) {
+    if (size == 0 || size > INT_MAX || memchr(sql, 0, size)) return SQLITE_MISUSE;
+    const char *text = (const char *)sql;
+    sqlite3_stmt *stmt = NULL;
+    const char *tail = NULL;
+    int result = sqlite3_prepare_v2(DB(db), text, (int)size, &stmt, &tail);
+    if (result != SQLITE_OK) return result;
+    if (!stmt) return SQLITE_MISUSE;
+
+    for (const char *end = text + size; tail < end; ++tail) {
+        if (*tail != ' ' && *tail != '\t' && *tail != '\r' && *tail != '\n' &&
+            *tail != '\f' && *tail != '\v' && *tail != ';') {
+            sqlite3_finalize(stmt);
+            return SQLITE_MISUSE;
+        }
+    }
+    *out = (uint64_t)(uintptr_t)stmt;
+    return SQLITE_OK;
+}
+
+void type_o_sqlite_finalize(uint64_t stmt) { sqlite3_finalize(STMT(stmt)); }
+int32_t type_o_sqlite_parameter_count(uint64_t stmt) { return sqlite3_bind_parameter_count(STMT(stmt)); }
+int32_t type_o_sqlite_bind_null(uint64_t stmt, int32_t pos) { return sqlite3_bind_null(STMT(stmt), pos); }
+int32_t type_o_sqlite_bind_int(uint64_t stmt, int32_t pos, int64_t value) { return sqlite3_bind_int64(STMT(stmt), pos, value); }
+int32_t type_o_sqlite_bind_real(uint64_t stmt, int32_t pos, double value) { return sqlite3_bind_double(STMT(stmt), pos, value); }
+int32_t type_o_sqlite_bind_text(uint64_t stmt, int32_t pos, const unsigned char *data, uint64_t size) {
+    return sqlite3_bind_text64(STMT(stmt), pos, size ? (const char *)data : "", size, SQLITE_TRANSIENT, SQLITE_UTF8);
+}
+int32_t type_o_sqlite_bind_blob(uint64_t stmt, int32_t pos, const unsigned char *data, uint64_t size) {
+    return sqlite3_bind_blob64(STMT(stmt), pos, size ? (const void *)data : "", size, SQLITE_TRANSIENT);
+}
+int32_t type_o_sqlite_autocommit(uint64_t db) { return sqlite3_get_autocommit(DB(db)); }
+int32_t type_o_sqlite_step(uint64_t stmt) { return sqlite3_step(STMT(stmt)); }
+int32_t type_o_sqlite_columns(uint64_t stmt) { return sqlite3_column_count(STMT(stmt)); }
+int32_t type_o_sqlite_type(uint64_t stmt, int32_t col) { return sqlite3_column_type(STMT(stmt), col); }
+int64_t type_o_sqlite_int(uint64_t stmt, int32_t col) { return sqlite3_column_int64(STMT(stmt), col); }
+double type_o_sqlite_real(uint64_t stmt, int32_t col) { return sqlite3_column_double(STMT(stmt), col); }
+int32_t type_o_sqlite_size(uint64_t stmt, int32_t col) { return sqlite3_column_bytes(STMT(stmt), col); }
+
+int32_t type_o_sqlite_copy(uint64_t stmt, int32_t col, unsigned char *out, uint64_t size) {
+    const void *value = sqlite3_column_type(STMT(stmt), col) == SQLITE_TEXT
+        ? (const void *)sqlite3_column_text(STMT(stmt), col)
+        : sqlite3_column_blob(STMT(stmt), col);
+    if (!value && sqlite3_errcode(sqlite3_db_handle(STMT(stmt))) == SQLITE_NOMEM) return SQLITE_NOMEM;
+    if (size == 0) return SQLITE_OK;
+    if (!value) return SQLITE_NOMEM;
+    if ((uint64_t)sqlite3_column_bytes(STMT(stmt), col) != size) return SQLITE_MISUSE;
+    memcpy(out, value, size);
+    return SQLITE_OK;
+}
+"#

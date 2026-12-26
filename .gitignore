@@ -16,3 +16,6 @@
 
 /website/dist/
 /website/.type-o-build/
+
+/.type-o-todo.json
+/.type-o-todo.tmp

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Build static sites with type-o, a Blood-native web framework that ships zero JavaScript.">
+  <meta name="description" content="Build static sites with type-o, a Blood-native web framework with an optional WebAssembly island loader.">
   <title>Build sites in Blood · type-o</title>
   <link rel="stylesheet" href="./manual.css">
 </head>
@@ -19,7 +19,7 @@
   </header>
   <main class="frame" id="main"><section class="intro-block" aria-labelledby="title">
   <h1 id="title">A <mark>static site generator</mark> written in Blood.</h1>
-  <p>Write pages in <code>.typo</code> or Markdown. Compile Blood to <mark>WebAssembly</mark> or handle HTML forms on a native server.<br>Generated pages ship <mark>zero JavaScript</mark>.</p>
+  <p>Write pages in <code>.typo</code> or Markdown. Compile Blood to <mark>WebAssembly</mark> or handle HTML forms on a native server.<br>Pages use <mark>zero JavaScript by default</mark>. Wasm islands opt into a small browser loader.</p>
   <fieldset class="quickstart">
     <legend class="visually-hidden">Choose a starter</legend>
     <input type="radio" name="starter" id="mode-fieldnote" checked>
@@ -83,6 +83,6 @@ const title = <b>"Field notes"</b>
   </div>
 </section>
 </main>
-  <footer class="foot frame"><p>built with type-o / <a href="https://blood-lang.org/">Blood ↗</a></p><p>zero JavaScript</p></footer>
+  <footer class="foot frame"><p>built with type-o / <a href="https://blood-lang.org/">Blood ↗</a></p><p>zero JavaScript by default</p></footer>
 </body>
 </html>

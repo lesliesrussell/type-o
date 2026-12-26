@@ -1,0 +1,398 @@
+namespace type_o
+
+fn app_site(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let action = std.path.join(path, "src/actions/notes")
+    let migrations = std.path.join(path, "migrations")
+    std.sys.Fs.make_dir_all(action)?
+    std.sys.Fs.make_dir_all(migrations)?
+    std.sys.write_text(std.path.join(action, "package.blood"), APP_PACKAGE)?
+    std.sys.write_text(std.path.join(action, "action_contract.blood"), APP_DECLARATION)?
+    std.sys.write_text(std.path.join(action, "type_o_forms.blood"), ACTION_CONTRACT_SUPPORT)?
+    std.sys.write_text(std.path.join(action, "main.blood"), APP_ACTION)?
+    std.sys.write_text(std.path.join(action, "worker.blood"), APP_WORKER)?
+    std.sys.write_text(std.path.join(action, "sqlite.blood"), SQLITE_API_SOURCE)?
+    std.sys.write_text(std.path.join(action, "sqlite_bridge.c"), SQLITE_BRIDGE_SOURCE)?
+    std.sys.write_text(std.path.join(migrations, "001_notes.sql"), APP_MIGRATION)?
+    std.sys.write_text(std.path.join(path, "src/pages/index.typo"), APP_FALLBACK)?
+    std.sys.write_text(std.path.join(path, "public/site.css"), APP_CSS)?
+}
+
+const APP_PACKAGE: str = r#"Package {
+    name: "notes"
+    entry: "notes.main"
+    caps: [.Stdio]
+    ffi: Ffi {
+        symbols: ["type_o_sqlite_*"]
+        common: Link { libs: ["sqlite3"], c_sources: ["sqlite_bridge.c"] }
+    }
+}
+"#
+
+const APP_DECLARATION: str = r#"namespace type_o_action
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let contract = type_o_forms.Contract {
+        pages: ["/", "/notes/[id]/"],
+        response: "page",
+        execution: "worker",
+        fragments: true,
+        live_queries: true,
+        fields: (notes.Input {}).fields_json(),
+    }
+    std.sys.Stdio.write_out(std.json.encode(contract))?
+}
+"#
+
+const APP_MIGRATION: str = r#"CREATE TABLE notes (
+    id INTEGER PRIMARY KEY,
+    owner TEXT NOT NULL,
+    note TEXT NOT NULL
+);
+CREATE INDEX notes_by_owner ON notes (owner, id);
+"#
+
+const APP_FALLBACK: str = r#"<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Notebook</title><link rel="stylesheet" href="./site.css">
+<main><h1>Notebook</h1><p>Run type-o dev to open your notebook.</p></main></html>
+"#
+
+const APP_CSS: str = r#"body {
+  margin: 0;
+  background: #f1eee5;
+  color: #242a22;
+  font: 1rem/1.6 system-ui, sans-serif;
+}
+main { width: min(100% - 2rem, 36rem); margin: 4rem auto; }
+h1 { margin: 0 0 1.5rem; font: 4rem/1 Georgia, serif; }
+form, li { padding: 1rem; background: #fffdf6; border-radius: .75rem; }
+label { display: block; font-weight: 650; }
+input, button { margin-top: .5rem; padding: .55rem .75rem; font: inherit; }
+input { width: min(100% - 2rem, 24rem); border: 1px solid #7b8372; border-radius: .4rem; }
+button { background: #28432e; color: white; border: 0; border-radius: .4rem; cursor: pointer; }
+ul { padding: 0; list-style: none; }
+li { margin-top: .5rem; overflow-wrap: anywhere; }
+a { color: #28432e; }
+[data-live-error] { display: block; color: #8b2626; }
+[data-live-error]:empty { display: none; }
+[aria-invalid="true"] { border-color: #8b2626; }
+"#
+
+const APP_ACTION: str = r##"namespace notes
+
+@derive(std.Json, type_o_forms.Fields)
+pub struct Input {
+    @type_o_forms.Fields(context) live: bool = false,
+    @type_o_forms.Fields(context) read: bool = false,
+    @type_o_forms.Fields(required, max_bytes: 560, binding: "composer") note: str = "",
+    @type_o_forms.Fields(max_bytes: 19) after: u64 = 0,
+    @type_o_forms.Fields(query, max_bytes: 19) before: u64 = 0,
+    @type_o_forms.Fields(query, max_bytes: 19) since: u64 = std.u64.MAX,
+    @type_o_forms.Fields(context) actor: str = "",
+    @type_o_forms.Fields(path, max_bytes: 19) id: u64 = std.u64.MAX,
+}
+
+@derive(std.Json)
+struct Note {
+    id: u64,
+    note: str,
+}
+
+@derive(std.Json)
+struct Patch {
+    id: str,
+    mode: str,
+    html: str,
+}
+
+@derive(std.Json)
+struct Page {
+    status: u64 = 200,
+    html: str = "",
+    patches: Vec<Patch> = [],
+    reset: bool = false,
+}
+
+const PAGE_SIZE: u64 = 20
+
+fn read_rows(db: type_o_sqlite.Connection, input: Input, owner: type_o_sqlite.Value) -> Vec<type_o_sqlite.Row> needs { type_o_sqlite.Native } fails { type_o_sqlite.Error } {
+    let max_id = std.i64.MAX.to_u64()
+    if input.id != std.u64.MAX {
+        if input.id > max_id { return [] }
+        return type_o_sqlite.query(db, "SELECT id, note FROM notes WHERE owner = ? AND id = ?",
+            [owner.clone(), .Integer { value: input.id.to_i64() }])?
+    }
+    if input.live && input.read && input.since != std.u64.MAX {
+        if input.since > max_id { return [] }
+        return type_o_sqlite.query(db, "SELECT id, note FROM (SELECT id, note FROM notes WHERE owner = ? AND id > ? ORDER BY id LIMIT ?) ORDER BY id DESC",
+            [owner.clone(), .Integer { value: input.since.to_i64() }, .Integer { value: PAGE_SIZE.to_i64() }])?
+    }
+    let limit = type_o_sqlite.Value.Integer { value: (PAGE_SIZE + 1).to_i64() }
+    if input.read && input.before > 0 && input.before <= max_id {
+        return type_o_sqlite.query(db, "SELECT id, note FROM notes WHERE owner = ? AND id < ? ORDER BY id DESC LIMIT ?",
+            [owner.clone(), .Integer { value: input.before.to_i64() }, limit])?
+    }
+    type_o_sqlite.query(db, "SELECT id, note FROM notes WHERE owner = ? ORDER BY id DESC LIMIT ?",
+        [owner.clone(), limit])?
+}
+
+fn query(db: type_o_sqlite.Connection, input: Input) -> Vec<Note> needs { type_o_sqlite.Native } fails { type_o_sqlite.Error } {
+    let owner = type_o_sqlite.Value.Text { value: input.actor.clone() }
+    let note = input.note.trim()
+    let rows = if input.read || note.is_empty() {
+        read_rows(db, input, owner)?
+    } else {
+        type_o_sqlite.transaction(db) { connection =>
+            try {
+                type_o_sqlite.execute(connection, "INSERT INTO notes (owner, note) VALUES (?, ?)",
+                    [owner.clone(), .Text { value: note.clone() }])?
+                let saved = if input.live {
+                    let after = std.num.min(input.after, std.i64.MAX.to_u64()).to_i64()
+                    type_o_sqlite.query(connection, "SELECT id, note FROM notes WHERE owner = ? AND (id > ? OR id = last_insert_rowid()) ORDER BY id DESC",
+                        [owner.clone(), .Integer { value: after }])?
+                } else {
+                    read_rows(connection, input, owner)?
+                }
+                .Ok(saved)
+            } catch { error => .Err(error) }
+        }?
+    }
+    let notes: Vec<Note> = []
+    for row in rows {
+        let id = type_o_sqlite.integer(row, 0)?
+        if id < 1 { fail type_o_sqlite.Error { operation: "read note id", code: 20 } }
+        notes.push(Note { id: id.to_u64(), note: type_o_sqlite.text(row, 1)? })
+    }
+    notes
+}
+
+fn escape(text: str) -> str {
+    text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+}
+
+fn note_row(note: Note) -> str {
+    "<li><a href=\"/notes/${note.id}/\">${escape(note.note)}</a></li>"
+}
+
+fn note_rows(notes: Vec<Note>, limit: u64 = std.u64.MAX) -> str {
+    let html = ""
+    for index in 0..std.num.min(notes.len(), limit) { html.push(note_row(notes[index])) }
+    html
+}
+
+fn note_watermark(notes: Vec<Note>) -> str {
+    let latest = if notes.is_empty() { 0 } else { notes[0].id }
+    "<input type=\"hidden\" id=\"note-watermark\" name=\"after\" value=\"$latest\">"
+}
+
+fn note_refresh(notes: Vec<Note>) -> str {
+    let latest = if notes.is_empty() { 0 } else { notes[0].id }
+    "<a hidden id=\"notes-refresh\" data-live-refresh href=\"/?since=$latest\">Check for new notes</a>"
+}
+
+fn older_link(notes: Vec<Note>) -> str {
+    if notes.len() <= PAGE_SIZE { return "<p id=\"notes-more\"></p>" }
+    let before = notes[PAGE_SIZE - 1].id
+    "<p id=\"notes-more\"><a id=\"notes-older\" data-live-get href=\"/?before=$before\">Load older notes</a></p>"
+}
+
+fn notebook(notes: Vec<Note>, archive: bool) -> str fails { std.json.Bad, std.NotFound } {
+    let html = r#"<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Notebook</title><link rel="stylesheet" href="/site.css"></head><body>
+"#
+    let sync = if archive { "" } else { " data-live-channel=\"notebook\" data-live-interval=\"15000\"" }
+    html.push("<main id=\"notebook\" data-live-region$sync><h1>Notebook</h1><p data-live-status role=\"status\"></p>")
+    if archive {
+        html.push("<p><a href=\"/\">Newest notes</a></p>")
+    } else {
+        html.push(note_refresh(notes))
+        html.push("<form method=\"post\" action=\"/_actions/notes\" data-live-form data-live-notify>")
+        html.push(note_watermark(notes))
+        let binding = type_o_forms.form_binding(Input {}, "composer")?
+        let field = binding.name
+        let required = if binding.required { " required" } else { "" }
+        html.push("<label for=\"note\">New note</label>")
+        html.push("<input id=\"note\" name=\"$field\" aria-describedby=\"note-error\"${required}>")
+        html.push("<button>Save note</button><span id=\"note-error\" data-live-error=\"$field\" role=\"alert\"></span></form>")
+    }
+    html.push("<h2 tabindex=\"-1\" data-live-focus>Saved notes</h2><ul id=\"saved-notes\">")
+    html.push(note_rows(notes, PAGE_SIZE))
+    html.push("</ul>${older_link(notes)}</main><!-- type-o:live --></body></html>")
+    html
+}
+
+fn note_page(notes: Vec<Note>) -> Page {
+    let heading = if notes.is_empty() { "Note not found" } else { "Note" }
+    let html = "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>$heading · Notebook</title><link rel=\"stylesheet\" href=\"/site.css\"><main><p><a href=\"/\">Back to Notebook</a></p><h1>$heading</h1>"
+    if !notes.is_empty() { html.push("<p>${escape(notes[0].note)}</p>") }
+    html.push("</main></html>")
+    Page { status: if notes.is_empty() { 404 } else { 200 }, html }
+}
+
+fn handle(db: type_o_sqlite.Connection, input: Input) -> Page needs { type_o_sqlite.Native } fails { type_o_sqlite.Error, std.json.Bad, std.NotFound } {
+    let notes = query(db, input)?
+    let page = if input.id != std.u64.MAX {
+        note_page(notes)
+    } else if input.live && input.read && input.since != std.u64.MAX && notes.is_empty() {
+        Page { status: 204 }
+    } else if input.live && input.read && input.before > 0 && input.since == std.u64.MAX {
+        let patches: Vec<Patch> = []
+        if !notes.is_empty() {
+            patches.push(Patch { id: "saved-notes", mode: "append", html: note_rows(notes, PAGE_SIZE) })
+        }
+        patches.push(Patch { id: "notes-more", mode: "replace", html: older_link(notes) })
+        Page { patches }
+    } else if input.live && !notes.is_empty() && (!input.read || input.since != std.u64.MAX) {
+        Page {
+            patches: [
+                Patch { id: "saved-notes", mode: "prepend", html: note_rows(notes) },
+                Patch { id: "note-watermark", mode: "replace", html: note_watermark(notes) },
+                Patch { id: "notes-refresh", mode: "replace", html: note_refresh(notes) },
+            ],
+            reset: !input.read,
+        }
+    } else {
+        Page { html: notebook(notes, input.read && input.before > 0)? }
+    }
+    page
+}
+
+test "escapes rendered note text" {
+    assert escape("<note> & text") == "&lt;note&gt; &amp; text"
+}
+"##
+
+
+const APP_WORKER: str = r#"namespace notes
+
+const MAX_REQUEST: u64 = 49152
+
+fn worker_request(mut pending: std.bytes.Bytes) -> Option<str> needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let checked = 0u64
+    while true {
+        for index in checked..pending.len() {
+            if pending.byte(index) == 10u8 {
+                let request = pending.to_str_range(0, index)?
+                pending.consume(index + 1)
+                return .Some(request)
+            }
+        }
+        checked = pending.len()
+        if checked >= MAX_REQUEST { fail std.Malformed { at: checked } }
+        if std.sys.Stdio.read_in_max(mut pending, MAX_REQUEST - checked)? == 0 {
+            if checked > 0 { fail std.Malformed { at: checked } }
+            return .None
+        }
+    }
+    .None
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, type_o_sqlite.Error, std.Malformed, std.json.Bad, std.NotFound } {
+    provide { type_o_sqlite.Native } {
+        let db = type_o_sqlite.open(".type-o-data/app.sqlite3")?
+        defer type_o_sqlite.close(move db)
+        let pending = std.bytes.Bytes.new()
+        while true {
+            let .Some(request) = worker_request(mut pending)? else { return }
+            let input = std.json.decode<Input>(request)?
+            let response = std.json.encode(handle(db, input)?)
+            try { std.sys.Stdio.write_out_no_sigpipe("$response\n")? } catch {
+                std.sys.IoError { kind: .BrokenPipe, .. } => return,
+                _ => ?
+            }
+        }
+    }
+}
+"#
+
+const ACTION_CONTRACT_SUPPORT: str = r#"namespace type_o_forms
+
+pub struct FieldOptions {
+    query: bool = false,
+    path: bool = false,
+    required: bool = false,
+    max_bytes: i64 = 8192,
+    binding: str = "",
+    context: bool = false,
+}
+
+@deriver(derive_fields, attrs: FieldOptions)
+pub trait Fields {
+    fn fields_json(input: Self) -> str from {};
+}
+
+pub fn derive_fields(schema: std.meta.Schema) -> std.meta.DerivePlan {
+    try {
+        let json = "["
+        let bindings: Vec<str> = []
+        for field in schema.fields() {
+            if std.meta.attr_bool(field.attrs, "context")? { continue }
+            let kind = match std.meta.ty_node(schema, field.ty) {
+                .Str => "text",
+                .Scalar { kind: .U64 } => "u64",
+                _ => fail std.meta.Refused { field: field.name.clone(), reason: "Action fields support str and u64" },
+            }
+            let limit = std.meta.attr_int(field.attrs, "max_bytes", 8192)?
+            let query = std.meta.attr_bool(field.attrs, "query")?
+            let path = std.meta.attr_bool(field.attrs, "path")?
+            let required = std.meta.attr_bool(field.attrs, "required")? || (!path && field.default is .Required)
+            let binding = std.meta.attr_str(field.attrs, "binding", "")?
+            if !binding.is_empty() {
+                for index in 0..binding.len() {
+                    let byte = binding.byte(index)
+                    if !((byte >= 97u8 && byte <= 122u8) || (byte >= 48u8 && byte <= 57u8) || byte == 45u8) {
+                        fail std.meta.Refused { field: field.name.clone(), reason: "Use a lowercase binding slug" }
+                    }
+                }
+                if bindings.contains(binding) {
+                    fail std.meta.Refused { field: field.name.clone(), reason: "Duplicate action binding" }
+                }
+                bindings.push(binding.clone())
+            }
+            if json.len() > 1 { json.push(",") }
+            json.push("{\"name\":\"${field.name}\",\"type\":\"$kind\",\"query\":$query,\"path\":$path,\"required\":$required,\"max_bytes\":$limit,\"binding\":\"$binding\"}")
+        }
+        json.push("]")
+        let builder = std.meta.builder(schema)
+        let body = std.meta.str_lit(mut builder, json)
+        std.meta.emit_one(builder, "fields_json", .Default, body)
+    } catch {
+        std.meta.Refused { field, reason } => .Refuse { field, reason }
+    }
+}
+
+@derive(std.Json)
+pub struct Contract {
+    page: str = "",
+    pages: Vec<str> = [],
+    response: str = "html",
+    execution: str = "serial",
+    fragments: bool = false,
+    live_queries: bool = false,
+    authenticated: bool = false,
+    @std.Json(raw) fields: str,
+}
+
+@derive(std.Json)
+pub struct Binding {
+    name: str,
+    binding: str,
+    required: bool,
+}
+
+pub fn form_binding<T: Fields>(input: T, binding: str) -> Binding fails { std.json.Bad, std.NotFound } {
+    find_binding(form_bindings(input)?, binding)?
+}
+
+pub fn form_bindings<T: Fields>(input: T) -> Vec<Binding> fails { std.json.Bad } {
+    std.json.decode<Vec<Binding>>(input.fields_json())?
+}
+
+pub fn find_binding(fields: Vec<Binding>, binding: str) -> Binding fails { std.NotFound } {
+    for field in fields {
+        if field.binding == binding { return field.clone() }
+    }
+    fail std.NotFound {}
+}
+"#

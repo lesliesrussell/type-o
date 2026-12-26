@@ -2,9 +2,10 @@
 
 A Blood-first web framework with a static site generator written in Blood.
 The project takes inspiration from Astro's static pages and interactive islands.
-JavaScript is prohibited in project code, tooling, and generated sites, including
-browser loaders and generated glue.
-The build compiles Blood island packages to WebAssembly alongside the static site.
+Application logic and tooling are written in Blood. Pages can opt into a
+framework-provided JavaScript loader that connects browser controls to Blood
+WebAssembly or enhances native Blood form actions. Pages that omit the loader
+run zero JavaScript.
 
 ## Project documentation
 
@@ -45,6 +46,30 @@ Run `./type-o help` to list commands. From this repository, you can also run:
 ./type-o build my-site
 ./type-o preview my-site
 ```
+
+## Create an app
+
+```sh
+./type-o new notebook app
+./type-o dev notebook
+```
+
+The app starter includes a Notebook with typed actions, live form updates,
+and SQLite storage. Building it needs the SQLite library and headers.
+The running Notebook worker links to the library and keeps its connection
+open across requests. The `sqlite3` command is used by the migration runner. Dev
+applies pending migrations before the app starts and when migration files
+change. Put SQL in ordered files such as `migrations/002_tags.sql`. Each file
+runs inside a transaction supplied by type-o. Keep transaction commands and
+SQLite shell directives out of the files. Applied files are kept in the
+database's migration history and edits to them are rejected.
+
+Run `type-o test notebook` to run the Blood tests in the action packages.
+
+For production, run `type-o migrate notebook`, `type-o build notebook`, then
+`type-o serve notebook`. Set `site.url` and use the reverse proxy described
+below. Back up `.type-o-data/app.sqlite3` using SQLite's backup tools. The
+database lives outside `dist/` and survives rebuilds.
 
 ## Build the framework fixture
 
@@ -104,18 +129,38 @@ those directories for changes to be picked up on reload.
 
 ## WebAssembly packages
 
-Place a Blood package with an `entry` in `src/islands/<name>/` and expose its
-interface with Blood's `@export` attribute. The build targets
-`wasm32-unknown-unknown` and writes `dist/_islands/<name>.wasm`. The included
-counter demonstrates a freestanding module with an exported update function.
+Place a Blood package with an `entry` in `src/islands/<name>/`. The build
+compiles each package in Blood's development mode for `wasm32-unknown-unknown`
+and writes `dist/_islands/<name>.wasm` and the shared `dist/_islands/loader.js`.
 
-Blood needs `wasm-ld` for these packages. Put it on `PATH` or set
-`BLOOD_WASM_LD` to the linker's absolute path. Sites without island packages
-can build with the native Blood toolchain alone.
+Blood needs a compatible `wasm-ld` for these packages. Put it on `PATH` or
+set `BLOOD_WASM_LD` to its absolute path. Sites without island packages can
+build with the native Blood toolchain alone.
 
-The generated site ships with zero JavaScript. The Wasm modules are ready to
-instantiate in a host. A browser host would need to supply DOM and event
-bindings before these modules could drive page interactions.
+Add this markup to an opt-in page at your site root. For a nested page,
+adjust the script URL relative to that page. The loader resolves the Wasm
+URL relative to itself, so the site can also be served from a subpath.
+
+```html
+<section data-island="counter" aria-label="WebAssembly counter">
+  <p>Count <output data-island-value aria-live="polite">0</output></p>
+  <button type="button" data-island-call="counter_update"
+          data-island-arg="1" disabled>Add one</button>
+  <p data-island-error role="status" hidden>The counter could not start.</p>
+</section>
+<script type="module" src="./_islands/loader.js"></script>
+```
+
+`data-island` names the package directory. Each button names an `@export`
+function with signature `(u32, u32) -> u32`. On click, the loader passes the
+current value and the button's argument to the export, then displays the
+returned value in the output. Each island has its own Wasm instance and
+value. Modules must instantiate without host imports. A direct child with
+`data-island-error` is optional and becomes visible if startup fails.
+
+The repository's home page demonstrates the counter. Run `./type-o build`
+and `./type-o preview` from the repo root, then click **Add one** to see the
+Blood export update the page.
 
 Run `blood check` and `blood test` to verify changes to the generator.
 
@@ -242,6 +287,254 @@ as `src/actions/greet/`. The build compiles the native executable. At request
 time, the handler reads the form body from stdin and writes HTML to stdout.
 The root integration fixture demonstrates this workflow at `/guide/`. Use the loopback URL
 printed by the CLI when submitting the form.
+
+The repository also includes **Daymark**, a local work planner. Build and
+preview the root site, then open `/todo/`. Use projects, priorities, due
+dates, and notes to organize tasks. Search and filter the board, move
+tasks into progress, and track completion. The board is shared by visitors
+to that server and persists in `.type-o-todo.json` in the site directory.
+Daymark uses the browser loader for live search, in-place form updates, and
+drag-and-drop between workflow stages. The stage select and Move button
+provide the same workflow through ordinary HTML forms.
+
+### Run requests concurrently
+
+Dev, preview, and serve use eight connection workers with a queue of up to
+24 accepted connections. Slow request reads and actions can share the
+server with independent requests. Dev publishes a rebuild after the prior
+build's active requests finish.
+
+An action's optional `execution` setting selects how its Blood program runs:
+
+- `serial` is the default. One-shot actions that use this mode run one at
+  a time on the site. Existing actions without a declaration retain this
+  behavior.
+- `parallel` runs a fresh process per request without the shared serial
+  lock. Manage concurrent updates in the app, for example with database
+  transactions.
+- `worker` keeps one Blood process per action. Requests to that action
+  run one at a time within that process. Different workers can run
+  concurrently.
+
+Workers require `"response": "page"`. A worker reads one typed JSON request
+per line until stdin closes and writes one compact JSON page response per
+line. Write logs to stderr. The server caps each worker exchange at three
+seconds and each response line at 1 MiB. An interrupted or invalid
+exchange discards the process. The next request can start a fresh one.
+The server does not replay the failed request because it may already
+have changed data. A successful dev rebuild retires the previous workers.
+
+The Notebook starter separates its typed `handle` function from the worker
+loop in `worker.blood`. The worker opens SQLite once and passes that
+connection to each handler.
+
+### Use SQLite from Blood
+
+The app starter includes the reusable `type_o_sqlite` module and a small
+native adapter for SQLite’s C ABI. Copy `sqlite.blood` and
+`sqlite_bridge.c` into another native Blood package and use the starter's
+SQLite FFI and link settings in its `package.blood`.
+
+Open a connection inside `provide { type_o_sqlite.Native }` and close it
+once with `defer`. Pass values separately from the SQL text to `execute` or
+`query`. Values support integers, reals, text, blobs, and NULL. Each call
+prepares and finalizes one statement. Use `transaction` with a callback
+returning `Result` to commit on success or roll back on failure.
+
+```blood
+let db = type_o_sqlite.open(".type-o-data/app.sqlite3")?
+defer type_o_sqlite.close(move db)
+let rows = type_o_sqlite.query(db, "SELECT note FROM notes WHERE owner = ?",
+    [.Text { value: actor }])?
+```
+
+The API opens an existing database by default. Pass `true` to `open`
+to create one explicitly. Run the app’s migrations before serving.
+[SQLite prepared-statement parameters](https://sqlite.org/c3ref/bind_blob.html) ·
+[SQLite transactions](https://sqlite.org/lang_transaction.html)
+
+### Declare typed actions and pages
+
+Daymark and the Notebook starter declare their inputs in Blood. Derive
+`type_o_forms.Fields` alongside `std.Json`, and place route options in
+`action_contract.blood`. The build runs that file’s
+`type_o_action.main` metadata entry and validates the generated contract
+before publishing the site. The request handler still receives typed
+inputs through the existing runtime.
+
+```blood
+@derive(std.Json, type_o_forms.Fields)
+pub struct Input {
+    @type_o_forms.Fields(required, max_bytes: 560, binding: "composer")
+    note: str = "",
+}
+```
+
+The derive uses the Blood field name and type for server validation.
+`query` and `path` mark URL inputs. `context` skips server-injected fields
+such as `actor` and `live`. Use the field names as written in Blood for
+JSON decoding. A stable `binding` key lets `form_binding` provide the form
+control name, required flag, and inline error target when a field is renamed.
+The scaffold includes the derive and metadata entry.
+
+An existing action can continue to declare the same contract in
+`action.json` beside its `package.blood`:
+
+```json
+{
+  "page": "/notes/",
+  "fields": [
+    {"name": "search", "query": true, "max_bytes": 320},
+    {"name": "note", "max_bytes": 560},
+    {"name": "index", "type": "u64"}
+  ]
+}
+```
+
+With a declaration, the action reads a JSON object from stdin. Decode it
+into a Blood struct with `@derive(std.Json)` and defaults for optional fields.
+The server decodes the form, validates length and type, and returns a
+field-specific error for invalid input. Text is the default type. Use
+`required: true` for required POST fields. Forms still POST to
+`/_actions/<name>`. An optional `page` maps GET and HEAD to the same action.
+Only fields with `query: true` can arrive from GET. Keep mutations on POST
+by declaring mutation fields without `query: true`. Actions without a
+declaration keep receiving the original URL-encoded body.
+
+Use `pages` to mount several routes with one action. A segment such as
+`[id]` captures a value declared by a field such as
+`{"name":"id","type":"u64","path":true}`. Path fields come from the URL
+path. Literal segments take precedence over parameters. A build rejects
+overlapping patterns of equal specificity.
+
+Set `"response": "page"` to return a JSON object with `status` and `html`.
+Supported statuses are 200, 201, 400, 403, 404, 409, and 422. This allows a
+record route to return a real 404 while rendering an app page. The Notebook
+starter uses a record route at `/notes/[id]/`.
+
+An action can return status 422 with an `issue` object containing
+`field` and `message`. The loader displays that business-rule error at
+the same field used for input validation. Include the HTML page for
+ordinary form submissions. Daymark uses this for blank titles and invalid
+dates without discarding the live form draft.
+
+### Return just the changed HTML
+
+Set `"fragments": true` alongside `"response": "page"` to opt into
+partial responses. Enhanced POST requests add a server-controlled
+`live: true` to the typed input. In that branch, the action can return
+`patches` instead of rendering a whole page:
+
+```json
+{
+  "patches": [
+    {"id":"saved-notes","mode":"prepend","html":"<li>One more note</li>"}
+  ],
+  "reset": true
+}
+```
+
+Each patch targets an ID inside the submitting live region. The default
+`replace` mode takes one element with the target ID. `prepend` takes one
+or more elements and inserts them at the start of the target. The loader
+validates all targets before applying any updates. `reset: true` clears
+the submitted form after success if its fields have not changed while the
+request was pending. Ordinary browser submissions and GET routes still
+receive full HTML. You can also return full HTML in the live branch when
+an update affects the whole region.
+
+Use `append` to add rows at the end of a list. Notebook prepends newly
+saved notes and appends older pages. Daymark replaces just its task panel
+when the board revision still matches the search or filter form.
+
+### Live GETs and background refresh
+
+Set `"live_queries": true` with fragments enabled to let a dynamic route
+return patches to enhanced GET requests. The typed input receives
+`read: true` for GET and HEAD, and `live: true` for enhanced requests.
+Declare URL query fields with `query: true`. Keep mutations on POST.
+
+Mark a same-origin link with `data-live-get` to apply its response inside
+the current region. It remains an ordinary link if the loader is absent
+or the visitor opens it in a different tab. Daymark uses enhanced GET
+forms for search and filtering.
+
+To refresh a region, include an anchor marked `data-live-refresh`. Its
+URL can carry a cursor so the server returns only newer rows. Set
+`data-live-interval` on the region to a polling interval in milliseconds
+(at least 5,000). Polling pauses while the page is hidden or the browser
+reports it is offline. A live response can return status 204 when there
+is nothing to apply.
+
+For immediate invalidation between same-origin tabs, set the same
+`data-live-channel` on their regions and put `data-live-notify` on forms
+that change shared data. A successful POST sends a change signal, then
+the other tabs fetch their own authorized view. Notebook combines this
+with polling to pick up changes from other browsers.
+
+### Use authenticated sessions
+
+Set `"authenticated": true` in an action declaration to require a session
+verified by an external identity gateway. type-o checks the proxy
+credentials and injects the verified user ID as the JSON field `actor`.
+Form and query data cannot supply this reserved field. The Notebook starter
+uses it to scope both reads and writes per account when protected.
+
+Run protected actions with `type-o serve` behind
+[the authenticated Caddy configuration](deploy/Caddyfile.auth). Configure
+`TYPE_O_AUTH_UPSTREAM` and `TYPE_O_AUTH_URI` for a gateway that verifies
+sessions and returns `Remote-User`. Give Caddy and type-o the same randomly
+generated `TYPE_O_AUTH_KEY` of at least 32 characters in their service
+environments. Keep the loopback server private. Protected routes return
+401 in local preview and when the proxy credentials or user ID are missing.
+The identity gateway handles sign-in and session cookies.
+[Caddy forward-auth documentation](https://caddyserver.com/docs/caddyfile/directives/forward_auth)
+
+For Authelia, use `/api/authz/forward-auth` as `TYPE_O_AUTH_URI` and
+configure its portal and the app under the same cookie domain. The test
+below exercises the shipped Caddy config with two actual Authelia
+accounts, HTTPS, and per-account Notebook data. It checks login, forged
+headers, cross-origin writes, and logout against temporary credentials
+and databases. It uses loopback and trusts its temporary CA only in
+the test client. [Authelia’s Caddy integration](https://www.authelia.com/integration/proxies/caddy/)
+
+```sh
+python3 tools/check-auth.py --caddy /path/to/caddy --authelia /path/to/authelia
+```
+
+Build the type-o CLI first. The check also needs Blood, SQLite, and
+`curl`. It stops the services and removes its temporary files when done.
+
+### Enhance forms in place
+
+The build emits `_islands/loader.js` for sites with Blood actions or
+WebAssembly islands. Put `<!-- type-o:live -->` in a `.typo` page or in
+HTML returned by a native action. type-o generates the module tag once.
+Existing explicit script tags still work on pages that omit the marker.
+
+- Give a container a unique `id` and `data-live-region`. Put
+  `data-live-form` on its same-origin GET or POST forms. Each action response must
+  include a container with the same ID and attribute. The loader replaces
+  that region with server-rendered HTML.
+- Add `data-live-search` to a search input inside an enhanced form to submit
+  the form after the user pauses typing.
+- Add `data-live-drag` to a drag handle inside an enhanced form.
+  A target in the same region with `data-live-drop="field"` and
+  `data-live-value="value"` submits that form with the named field overridden.
+  Provide an equivalent native form control for keyboard and touch users.
+- Add a `data-live-error="field-name"` element beside an input, and
+  reference its ID with the input's `aria-describedby`. On a typed input
+  error the loader fills that element, marks the field invalid, preserves
+  the form, and focuses the field. Without a slot, it uses the region's
+  status element.
+- Add `data-live-status` to a status element for request feedback. A
+  focusable `data-live-focus` element receives focus when a control is
+  replaced. A named `data-live-preserve` wrapper can keep draft controls
+  on unrelated updates. Mark an action validation message with
+  `data-live-feedback` to preserve the submitted draft too.
+
+Blood actions still validate and persist changes. Live form updates
+require a connection to the server.
 
 A static host can publish the HTML, CSS, and Wasm files. Omit the private
 `.type-o-actions/` directory from static deployments. Form submissions require
