@@ -66,10 +66,7 @@ database's migration history and edits to them are rejected.
 
 Run `type-o test notebook` to run the Blood tests in the action packages.
 
-For production, run `type-o migrate notebook`, `type-o build notebook`, then
-`type-o serve notebook`. Set `site.url` and use the reverse proxy described
-below. Back up `.type-o-data/app.sqlite3` using SQLite's backup tools. The
-database lives outside `dist/` and survives rebuilds.
+For production, set `site.url` and follow the [SQLite release workflow](https://lesliesrussell.github.io/type-o/deploy/#sqlite-releases) for deployment, backup, and rollback. The database lives outside `dist/` and survives rebuilds.
 
 ## Create a team issue tracker
 
@@ -86,21 +83,29 @@ Set `tracker/site.url` to the app's HTTPS origin. Deploy behind the authenticate
 Caddy configuration and provision projects and memberships as described in the
 [team tracker deployment guide](https://lesliesrussell.github.io/type-o/deploy/#team-tracker).
 
-The same tracker is available with PostgreSQL through
-`./type-o new ./tracker tracker-postgres`. Its worker uses libpq, and
-`type-o migrate` applies the PostgreSQL migrations using psql.
-With DuckDB installed, `./type-o report ./tracker` reports daily issue
-activity from either database.
-[PostgreSQL setup and DuckDB reporting](https://lesliesrussell.github.io/type-o/deploy/#team-tracker)
+Choose `./type-o new ./tracker tracker-postgres` for PostgreSQL. Its worker
+uses libpq, and `type-o migrate` applies files in `migrations/postgres/`
+using `psql`. Set `PGDATABASE` and the libpq connection settings for the
+migration command and service. [PostgreSQL setup](https://lesliesrussell.github.io/type-o/deploy/#postgres-tracker)
+
+With the DuckDB CLI on your path, run `./type-o report ./tracker` for daily
+created and edited issue counts per project. It works with either tracker
+database. The backend regression suite exercises both trackers and a
+Parquet round-trip using disposable databases.
+[DuckDB reporting](https://lesliesrussell.github.io/type-o/deploy/#duckdb-reports)
+
+```sh
+python3 tools/check-databases.py
+```
 
 ## Map SQLite rows to Blood models
 
-The SQLite starters include a model helper for typed inserts, lookups, and
+The SQLite and PostgreSQL starters include model helpers for typed inserts, lookups, and
 updates. Derive `std.Json` and `type_o_sqlite.Model` on a struct with an
 `id: i64` and named `i64` or `str` columns. Use an `INTEGER PRIMARY KEY` named
 `id` in the SQL migration. The tracker uses bound project and revision
 filters for issue edits and writes activity in the same transaction.
-Model writes require SQLite 3.35 or newer.
+Use `type_o_postgres.Model` with the PostgreSQL starter and an identity column in its migration. SQLite model writes require SQLite 3.35 or newer.
 [SQLite model guide](https://lesliesrussell.github.io/type-o/reference/#sqlite-models)
 [SQLite RETURNING](https://sqlite.org/lang_returning.html)
 
@@ -155,10 +160,10 @@ trailing-slash form to keep relative links working. To preview another site or u
 run `blood run -- preview path/to/site 8080`.
 
 Use `blood run -- dev` to build and start preview. On each request, dev checks
-`src/`, `public/`, `assets.json`, and `site.url` for changes, so reloading the page after an edit serves
+`src/`, `public/`, `migrations/`, `assets.json`, and `site.url` for changes, so reloading the page after an edit serves
 the updated build. Failed rebuilds are reported in the terminal and the server
 continues serving the last successful build. Keep templates and assets inside
-those directories for changes to be picked up on reload.
+the watched paths for changes to be picked up on reload.
 
 ## WebAssembly packages
 
@@ -188,12 +193,17 @@ URL relative to itself, so the site can also be served from a subpath.
 function with signature `(u32, u32) -> u32`. On click, the loader passes the
 current value and the button's argument to the export, then displays the
 returned value in the output. Each island has its own Wasm instance and
-value. Modules must instantiate without host imports. A direct child with
+value. Counter modules instantiate without host imports. A direct child with
 `data-island-error` is optional and becomes visible if startup fails.
 
 The repository's home page demonstrates the counter. Run `./type-o build`
 and `./type-o preview` from the repo root, then click **Add one** to see the
 Blood export update the page.
+
+Reactive islands use `data-island-reactive` to send text input and form
+events to a Blood reducer and render keyed lists. The local issue editor
+at `/issues/` demonstrates filtering, renaming, and reopening issues.
+[Reactive island bindings](https://lesliesrussell.github.io/type-o/deploy/#reactive-islands)
 
 Run `blood check` and `blood test` to verify changes to the generator.
 
@@ -268,7 +278,7 @@ The value applies to all collections.
 
 ## Images and local fonts
 
-Store image variants in `public/images/`. Both starters include
+Store image variants in `public/images/`. Scaffolded projects include
 `src/components/ResponsiveImage.typo`, which passes through `srcset`, `sizes`,
 intrinsic dimensions, and alternative text. Supply the variants you want the
 browser to choose from:

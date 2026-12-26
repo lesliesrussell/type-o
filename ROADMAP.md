@@ -100,8 +100,13 @@ Production workflow milestones verified. Continue with Blood-authored browser fe
 - `islands.blood` contains the shared loader. Daymark lives in
   `src/actions/todo/` and `public/todo.css`. The Notebook starter is defined
   in `app_starter.blood` and the team tracker in `tracker_starter.blood`.
-- Last verification passed all 20 framework tests and the tracker HTTPS and
-  Chromium suites. The staging services were stopped.
+- Database regression coverage lives in `tools/check-databases.py`. Both
+  tracker backends passed the permission and edit scenarios. The PostgreSQL
+  runner rolled back a failed migration, and DuckDB reports passed the
+  Parquet round-trip for both databases.
+- The gateway and separate-browser-session checks live in
+  `tools/check-auth.py --tracker --chromium /path/to/chromium`.
+  The staging services were stopped after verification.
 - After code changes, run `blood check`, `blood test`, and `./type-o test`.
   After public docs changes, run `./tools/build-docs.sh`. Benchmarking is
   deferred while the authoring and production gaps are addressed.

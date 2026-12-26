@@ -19,8 +19,8 @@ const title = "Trail notes"
   <p>Store entries under <code>src/content/&lt;collection&gt;/</code>. Optional JSON frontmatter supplies a title, date, summary, and tags. Entries are date-sorted, with ten per page. Put a custom index at <code>src/collections/&lt;collection&gt;.typo</code>. Set <code>site.url</code> to your public origin to produce an RSS feed.</p>
   <h2>Assets</h2>
   <p>Files in <code>public/</code> are copied into the build. List files in <code>assets.json</code> for fingerprinted URLs and optional responsive image widths. Resizing uses <code>sips</code> on macOS or ImageMagick elsewhere. Scaffolded projects include a responsive image component and support local fonts through CSS.</p>
-  <h2 id="sqlite-models">SQLite models</h2>
-  <p>The Notebook and tracker starters include <code>type_o_sqlite.Model</code>. Derive it alongside <code>std.Json</code> to map a Blood struct to a SQLite table. In your SQL migration, declare <code>id INTEGER PRIMARY KEY</code> and name the other columns after the struct fields. Models support <code>i64</code> and <code>str</code> fields with non-null SQLite values.</p>
+  <h2 id="sqlite-models">Database models</h2>
+  <p>The Notebook and SQLite tracker starters include <code>type_o_sqlite.Model</code>. Derive it alongside <code>std.Json</code> to map a Blood struct to a SQLite table. In your SQL migration, declare <code>id INTEGER PRIMARY KEY</code> and name the other columns after the struct fields. Models support <code>i64</code> and <code>str</code> fields with non-null SQLite values.</p>
   <pre><code>@derive(std.Json, type_o_sqlite.Model)
 struct Issue &#123;
     id: i64 = 0,
@@ -31,6 +31,6 @@ struct Issue &#123;
 &#125;</code></pre>
   <p>Inside a Blood action with a SQLite connection, call <code>insert_model(db, "issues", Issue &#123; project_id: 1, title: "Check keyboard access" &#125;)</code> in the <code>type_o_sqlite</code> namespace. SQLite assigns the ID and returns the saved model. <code>find_model(db, "issues", Issue &#123;&#125;, id, filters)</code> and <code>update_model(db, "issues", issue, filters)</code> return an optional model. Each <code>ModelFilter</code> matches a model column against a bound value. Immutable fields are set on insert and skipped by updates.</p>
   <p>The PostgreSQL starter shares the model metadata and operations through <code>type_o_postgres.Model</code>. It binds parameters through libpq and keeps PostgreSQL migrations separate.</p>
-  <p>The tracker scopes issue reads and updates by project. It puts the expected revision in the update condition and writes the activity entry in the same transaction as the issue change. Keep joins, search, and migrations in SQL. Model writes require SQLite 3.35 or newer for <a href="https://sqlite.org/lang_returning.html">RETURNING</a>.</p>
+  <p>The tracker scopes issue reads and updates by project. It puts the expected revision in the update condition and writes the activity entry in the same transaction as the issue change. Keep joins, search, and migrations in SQL. SQLite model writes require SQLite 3.35 or newer for <a href="https://sqlite.org/lang_returning.html">RETURNING</a>.</p>
   <a class="text-next" href="../deploy/">Read the deployment guide ↗</a>
 </article>
