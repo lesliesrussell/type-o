@@ -1,0 +1,32 @@
+---
+layout "../../layouts/Site.typo"
+const title = "Local issue editor"
+---
+<section data-island="issues" data-island-reactive aria-labelledby="issues-title">
+  <h1 id="issues-title">Local issue editor</h1>
+  <p>Filter, rename, and close sample issues. Changes last until you reload.</p>
+  <noscript><p>Enable scripting to run the Blood WebAssembly editor.</p></noscript>
+  <p data-island-error role="alert" hidden>The editor could not start.</p>
+  <form data-island-submit="filter">
+    <fieldset data-island-controls disabled>
+      <label>Filter issues <input type="search" name="value" data-island-input="filter"></label>
+      <button type="submit">Filter</button>
+    </fieldset>
+  </form>
+  <p data-island-status role="status"></p>
+  <ul data-island-list></ul>
+  <template data-island-row>
+    <li>
+      <h2 data-island-text="title"></h2>
+      <p><span data-island-hide-if="closed">Open</span><span data-island-show-if="closed">Closed</span></p>
+      <form data-island-submit="rename">
+        <label>Issue title <input name="value" data-island-field="title" maxlength="240"></label>
+        <button type="submit">Save title</button>
+        <button type="submit" data-island-event="toggle">
+          <span data-island-hide-if="closed">Close issue</span><span data-island-show-if="closed">Reopen issue</span>
+        </button>
+      </form>
+    </li>
+  </template>
+</section>
+<!-- type-o:live -->

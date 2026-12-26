@@ -1,0 +1,99 @@
+namespace issues
+
+extern service Browser {
+    fn render(response: [u8]) = "island_render";
+}
+
+@derive(std.Json)
+struct Issue {
+    id: u32,
+    title: str,
+    closed: bool = false,
+}
+
+@derive(std.Json)
+struct State {
+    query: str = "",
+    issues: Vec<Issue> = [
+        Issue { id: 1, title: "Recover focus after saving" },
+        Issue { id: 2, title: "Document keyboard shortcuts" },
+        Issue { id: 3, title: "Check the mobile layout" },
+    ],
+}
+
+@derive(std.Json)
+struct Event {
+    kind: str,
+    value: str = "",
+    id: u32 = 0,
+    state: State = State {},
+}
+
+@derive(std.Json)
+struct View {
+    state: State,
+    rows: Vec<Issue>,
+    message: str,
+}
+
+fn update(event: Event) -> View {
+    let state = event.state.clone()
+    let message = ""
+    if event.kind == "filter" {
+        state.query = event.value.trim()
+    }
+    for index in 0..state.issues.len() {
+        if state.issues[index].id != event.id { continue }
+        if event.kind == "rename" {
+            let title = event.value.trim()
+            if title.is_empty() || title.len() > 240 {
+                message = "Enter a title between 1 and 240 bytes."
+            } else {
+                state.issues[index].title = title
+                message = "Issue renamed."
+            }
+        } else if event.kind == "toggle" {
+            state.issues[index].closed = !state.issues[index].closed
+            message = if state.issues[index].closed { "Issue closed." } else { "Issue reopened." }
+        }
+    }
+    let rows: Vec<Issue> = []
+    let query = state.query.lower()
+    for issue in state.issues {
+        if query.is_empty() || issue.title.lower().contains(query) {
+            rows.push(issue.clone())
+        }
+    }
+    if message.is_empty() {
+        message = "${rows.len()} matching issues"
+    }
+    View { state, rows, message }
+}
+
+@export("island_dispatch")
+pub fn dispatch(request: [u8]) needs { Browser } {
+    let text = (try { std.text.from_utf8(request.to_vec())? } catch { _ => return })
+    let event = (try { std.json.decode<Event>(text)? } catch { _ => return })
+    let response = std.json.encode(update(event))
+    Browser.render(std.bytes.of_str(response).view_of())
+}
+
+test "filtering uses the current Blood state" {
+    let filtered = update(Event { kind: "filter", value: " MOBILE " })
+    assert filtered.rows.len() == 1
+    assert filtered.rows[0].id == 3
+
+    let renamed = update(Event { kind: "rename", id: 3, value: "Check the phone layout", state: filtered.state.clone() })
+    assert renamed.rows.is_empty()
+
+    let reopened = update(Event { kind: "filter", value: "phone", state: renamed.state.clone() })
+    assert reopened.rows[0].title == "Check the phone layout"
+}
+
+test "closing and reopening preserve the title" {
+    let closed = update(Event { kind: "toggle", id: 1 })
+    assert closed.rows[0].closed
+    let open = update(Event { kind: "toggle", id: 1, state: closed.state.clone() })
+    assert !open.rows[0].closed
+    assert open.rows[0].title == "Recover focus after saving"
+}

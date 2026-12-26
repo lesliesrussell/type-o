@@ -58,7 +58,7 @@ Production workflow milestones verified. Continue with Blood-authored browser fe
 - [x] Add script-free Notebook search with a typed GET query, per-account
   matching, and native cursor pagination.
 
-- [ ] Define reusable Blood Wasm bindings for text input, events, and lists.
+- [x] Define reusable Blood Wasm bindings for text input, form events, and keyed lists.
 - [ ] Demonstrate a text-driven interaction that runs locally in the browser
   using Blood Wasm and the shared loader.
 - [ ] Keep static pages script-free and retain native form fallbacks where

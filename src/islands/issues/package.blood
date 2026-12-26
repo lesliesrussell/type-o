@@ -1,0 +1,9 @@
+Package {
+    name: "issues"
+    version: "0.1.0"
+    entry: "issues.dispatch"
+    ffi: Ffi {
+        symbols: ["island_dispatch", "island_render"]
+        common: Link { ld_flags: ["--allow-undefined", "--export-memory"] }
+    }
+}

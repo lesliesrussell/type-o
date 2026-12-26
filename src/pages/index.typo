@@ -8,6 +8,8 @@ const title = "type-o"
 <a href="/guide/">Read the guide</a>
 <p><a href="./todo/">Open Daymark, the task board demo</a></p>
 
+<p><a href="./issues/">Open the local issue editor</a></p>
+
 <section data-island="counter" aria-label="WebAssembly counter">
   <p>Count <output data-island-value aria-live="polite">0</output></p>
   <button type="button" data-island-call="counter_update" data-island-arg="1" disabled>Add one</button>

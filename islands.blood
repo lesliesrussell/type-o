@@ -31,7 +31,7 @@ fn build_islands(source: str, stage: str) -> bool needs { std.sys.Fs, std.sys.Pr
 
 const ISLAND_LOADER: str = r##"const modules = new Map();
 
-async function instantiate(name) {
+async function instantiate(name, imports = {}) {
     if (!modules.has(name)) {
         const url = new URL(encodeURIComponent(name) + ".wasm", import.meta.url);
         modules.set(name, fetch(url).then(async (response) => {
@@ -39,10 +39,103 @@ async function instantiate(name) {
             return WebAssembly.compile(await response.arrayBuffer());
         }));
     }
-    return WebAssembly.instantiate(await modules.get(name));
+    return WebAssembly.instantiate(await modules.get(name), imports);
+}
+
+async function mountReactive(island) {
+    const list = island.querySelector("[data-island-list]");
+    const template = island.querySelector("template[data-island-row]");
+    const status = island.querySelector("[data-island-status]");
+    if (!list || !template || !status) throw new Error("Missing reactive island markup");
+
+    const encoder = new TextEncoder();
+    const decoder = new TextDecoder("utf-8", { fatal: true });
+    let state;
+    let view;
+    const instance = await instantiate(island.dataset.island, {
+        env: {
+            island_render(pointer, length) {
+                const bytes = new Uint8Array(instance.exports.memory.buffer, pointer >>> 0, length >>> 0);
+                view = JSON.parse(decoder.decode(bytes));
+            },
+        },
+    });
+    const exports = instance.exports;
+    exports.__wasm_call_ctors?.();
+
+    function render(next) {
+        const focused = document.activeElement;
+        const focusedRow = list.contains(focused) && focused.closest("[data-island-key]");
+        const selection = focusedRow && [focused.selectionStart, focused.selectionEnd];
+        const previous = new Map(Array.from(list.children, (row) => [row.dataset.islandKey, row]));
+        const rows = next.rows.map((item) => {
+            const key = String(item.id);
+            const row = previous.get(key) || template.content.firstElementChild.cloneNode(true);
+            row.dataset.islandKey = key;
+            for (const binding of row.querySelectorAll("[data-island-text]")) {
+                binding.textContent = String(item[binding.dataset.islandText] ?? "");
+            }
+            for (const binding of row.querySelectorAll("[data-island-field]")) {
+                binding.value = String(item[binding.dataset.islandField] ?? "");
+            }
+            for (const binding of row.querySelectorAll("[data-island-hide-if]")) {
+                binding.hidden = Boolean(item[binding.dataset.islandHideIf]);
+            }
+            for (const binding of row.querySelectorAll("[data-island-show-if]")) {
+                binding.hidden = !item[binding.dataset.islandShowIf];
+            }
+            return row;
+        });
+        list.replaceChildren(...rows);
+        status.textContent = next.message;
+        if (focusedRow) {
+            if (list.contains(focused)) {
+                focused.focus({ preventScroll: true });
+                if (selection[0] != null) focused.setSelectionRange(...selection);
+            } else {
+                island.querySelector("[data-island-input]")?.focus();
+            }
+        }
+    }
+
+    function dispatch(kind, source, value = "") {
+        const row = source?.closest("[data-island-key]");
+        const bytes = encoder.encode(JSON.stringify({ kind, value, id: Number(row?.dataset.islandKey || 0), state }));
+        const pointer = exports.blood_alloc(bytes.length, 16) >>> 0;
+        if (!pointer) throw new Error("Could not allocate an island event");
+        view = undefined;
+        try {
+            new Uint8Array(exports.memory.buffer, pointer, bytes.length).set(bytes);
+            exports.island_dispatch(pointer, bytes.length);
+        } finally {
+            exports.blood_free(pointer, bytes.length);
+        }
+        if (!view) throw new Error("Island did not return a view");
+        render(view);
+        state = view.state;
+    }
+
+    dispatch("mount");
+    function handleInput(event) {
+        if (event.isComposing || !event.target.matches("[data-island-input]") ||
+            event.target.closest("[data-island]") !== island) return;
+        dispatch(event.target.dataset.islandInput, event.target, event.target.value);
+    }
+    island.addEventListener("input", handleInput);
+    island.addEventListener("compositionend", handleInput);
+    island.addEventListener("submit", (event) => {
+        const form = event.target;
+        if (!form.matches("form[data-island-submit]") || form.closest("[data-island]") !== island) return;
+        event.preventDefault();
+        const data = new FormData(form, event.submitter);
+        dispatch(event.submitter?.dataset.islandEvent || form.dataset.islandSubmit, form, data.get("value") || "");
+    });
+    for (const controls of island.querySelectorAll("[data-island-controls]")) controls.disabled = false;
+    island.dataset.islandReady = "";
 }
 
 async function mount(island) {
+    if (island.hasAttribute("data-island-reactive")) return mountReactive(island);
     const elements = (selector) => Array.from(island.querySelectorAll(selector))
         .filter((element) => element.closest("[data-island]") === island);
     const [output] = elements("output[data-island-value]");
