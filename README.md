@@ -69,7 +69,8 @@ the command stops.
 ```
 
 The generator creates a model, named routes, native create and edit forms,
-tests, and the paired migration. Start with the [resource guide](https://lesliesrussell.github.io/type-o/start/#generate-a-resource)
+tests, and the paired migration. Run `type-o routes ./tracker` after building
+to inspect the generated endpoints. Start with the [resource guide](https://lesliesrussell.github.io/type-o/start/#generate-a-resource)
 for the route, authentication settings, and backend requirements.
 
 ## Inspect the compiled routes

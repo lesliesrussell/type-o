@@ -72,8 +72,8 @@ regressions.
   matching, and native cursor pagination.
 
 - [x] Define reusable Blood Wasm bindings for text input, form events, and keyed lists.
-- [ ] Demonstrate a text-driven interaction that runs locally in the browser
-  using Blood Wasm and the shared loader.
+- [x] Demonstrate a text-driven interaction in the local issue editor using
+  Blood Wasm and the shared loader.
 - [ ] Keep static pages script-free and retain native form fallbacks where
   they fit the interaction.
 - [ ] Test keyboard navigation, focus recovery, and touch alternatives as
@@ -114,8 +114,7 @@ regressions.
 
 ## Resume notes
 
-- Current implementation lives in the working tree. Review `git status`
-  before packaging or publishing changes.
+- Review `git status` before packaging or publishing changes.
 - `forms.blood` handles action declarations and typed inputs. The Notebook
   scaffold in `app_starter.blood` includes the Blood derive and metadata entry.
   `actions.blood`, `action_runtime.blood`, and `preview.blood` handle
@@ -127,6 +126,8 @@ regressions.
   tracker backends passed the permission and edit scenarios. The PostgreSQL
   runner rolled back a failed migration, and DuckDB reports passed the
   Parquet round-trip for both databases.
+- Migration generation, history checks, rollback, and resource scaffolding
+  have been exercised against disposable SQLite and PostgreSQL databases.
 - The gateway and separate-browser-session checks live in
   `tools/check-auth.py --tracker --chromium /path/to/chromium`.
   The staging services were stopped after verification.

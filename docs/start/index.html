@@ -40,14 +40,15 @@
   <h2 id="generate-a-resource">Generate a resource</h2>
   <pre><code>./type-o generate resource tasks title:text points:integer --site ./notebook
 ./type-o migrate ./notebook
+./type-o test ./notebook
 ./type-o dev ./notebook</code></pre>
-  <p>Open <code>/tasks/</code> to create records, and follow a record link to edit it. The generator creates a Blood model, named routes, forms, validation, tests, and a reversible migration. Text and signed integer fields are supported. The generated list shows the newest 50 records.</p>
+  <p>Open <code>/tasks/</code> to create records, and follow a record link to edit it. The generator creates a Blood model, named routes, forms, validation, tests, and a reversible migration. Text and signed integer fields are supported. The generated list shows the newest 50 records. The action package lives under <code>src/actions/tasks/</code>. After building, run <code>./type-o routes ./notebook</code> to inspect its named routes.</p>
   <p>The generated contract is public by default. Set <code>authenticated</code> to true and run the app through the identity gateway for per-account records. For PostgreSQL, run the generator in a project with a <code>migrations/postgres/</code> directory and set the normal libpq connection variables.</p>
   <h2>Build and check</h2>
-  <pre><code>./type-o build my-site
-./type-o check my-site
-./type-o routes my-site
-./type-o preview my-site</code></pre>
+  <pre><code>./type-o build notebook
+./type-o check notebook
+./type-o routes notebook
+./type-o preview notebook</code></pre>
   <p><code>build</code> writes to <code>dist/</code>. <code>check</code> reports missing local links and asset references in the emitted HTML. <code>routes</code> lists compiled page and action routes. <code>preview</code> serves the existing build.</p>
   <a class="text-next" href="../api/">Read the API reference ↗</a>
 </article>
