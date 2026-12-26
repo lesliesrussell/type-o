@@ -44,6 +44,8 @@
         <tbody>
           <tr><td><code>new &lt;dir&gt; [starter]</code></td><td>Create a new directory from <code>fieldnote</code> (default), <code>waypoint</code>, <code>app</code>, <code>tracker</code>, or <code>tracker-postgres</code>.</td></tr>
           <tr><td><code>build [site]</code></td><td>Compile pages, assets, actions, and Wasm packages into <code>dist/</code>.</td></tr>
+          <tr><td><code>config --sdk</code></td><td>Print the typed Blood application configuration SDK.</td></tr>
+          <tr><td><code>deploy --check [site] [--json]</code></td><td>Validate a built release, verify its database and migration state, and return status 1 when the release needs attention.</td></tr>
           <tr><td><code>check [site]</code></td><td>Check local links and assets in the generated site.</td></tr>
           <tr><td><code>routes [site] [--json]</code></td><td>List canonical HTML pages, GET and HEAD action routes, and POST handlers from an existing build. Includes action execution mode, authentication, and shadowed static pages.</td></tr>
           <tr><td><code>routes --sdk</code></td><td>Print the standalone Blood module for generating named URLs.</td></tr>
@@ -204,6 +206,8 @@
 
     <section id="deployment">
       <h2>Service configuration</h2>
+      <p>In an optional <code>config/</code> Blood package, <code>app_config.configure()</code> returns <code>type_o_config.AppConfig</code>. Its fields are <code>origin</code>, <code>database</code> (<code>.None</code>, <code>.SQLite</code>, or <code>.PostgreSQL</code>), <code>port</code> (default 4321), and <code>authentication</code> (<code>.Public</code> or <code>.TrustedProxy</code>). Provide secrets as environment variables.</p>
+      <p>In <code>serve</code>, <code>GET /_type-o/ready</code> returns 200 for an available database or 503 when the database check fails. <code>HEAD</code> returns the same status without a body. <a href="../deploy/#release-check">Release check and readiness</a></p>
       <dl>
         <dt><code>site.url</code></dt><dd>Public HTTP or HTTPS origin used by <code>serve</code> to verify form origins.</dd>
         <dt><code>TYPE_O_AUTH_KEY</code></dt><dd>Shared service secret of at least 32 characters for the trusted identity proxy and type-o. The proxy supplies the verified <code>X-Type-O-Actor</code> and <code>X-Type-O-Proxy-Key</code> headers.</dd>

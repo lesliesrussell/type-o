@@ -23,10 +23,11 @@ fn sql_text(value: str) -> str {
     "CAST(X'$hex' AS TEXT)"
 }
 
-fn sqlite(database: str, sql: str, readonly: bool = false) -> str needs { std.sys.Process } fails { BuildError, std.sys.IoError } {
+fn sqlite(database: str, sql: str, readonly: bool = false, timeout_ns: u64 = 0) -> str needs { std.sys.Process } fails { BuildError, std.sys.IoError } {
     let command = std.sys.command("sqlite3")
     let no_init = if std.os.target() is .Windows { "NUL" } else { "/dev/null" }
     command.args = ["-batch", "-bail", "-init", no_init, "-cmd", ".timeout 5000"]
+    if timeout_ns > 0 { command.timeout_ns = timeout_ns }
     if readonly {
         command.args.push("-readonly")
         command.args.push("-list")
@@ -99,6 +100,7 @@ fn unlock_sqlite_migrations(lock: str) needs { std.sys.Fs } {
 }
 
 fn migrate(site: str, postgres_configured: bool) -> u64 needs { std.sys.Fs, std.sys.Process } fails { BuildError, std.sys.IoError, std.Malformed } {
+    check_compiled_database(site)?
     let source = migration_directory(site)?
     if !std.sys.Fs.exists(source)? { return 0 }
     if source != std.path.join(site, "migrations") {

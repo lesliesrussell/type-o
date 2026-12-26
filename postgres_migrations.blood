@@ -55,10 +55,10 @@ COMMIT;
     }
 }
 
-fn run_postgres_script(source: str, sql: str) -> str needs { std.sys.Process } fails { BuildError, std.sys.IoError } {
+fn run_postgres_script(source: str, sql: str, timeout_ns: u64 = 30000000000) -> str needs { std.sys.Process } fails { BuildError, std.sys.IoError } {
     let command = std.sys.command("psql")
     command.args = ["--no-psqlrc", "--no-password", "--quiet", "--tuples-only", "--no-align", "--set", "ON_ERROR_STOP=1"]
-    command.timeout_ns = 30000000000
+    command.timeout_ns = timeout_ns
     let child = std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true })?
     try { child.write_all(std.bytes.of_str(sql).view_of())? } catch {
         error => {

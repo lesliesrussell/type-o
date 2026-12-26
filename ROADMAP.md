@@ -22,8 +22,10 @@ regressions.
 - [x] Run Blood request tests through real HTTP routes and disposable SQLite
   and PostgreSQL databases. Generate coverage for validation, revision
   conflicts, and rollback.
-- [ ] Document application configuration and deploy and recovery workflows
-  for generated applications.
+- [x] Compile typed Blood application configuration and check migration state
+  and database connectivity before starting a release.
+- [x] Document and rehearse release checks, HTTP readiness, and recovery for
+  SQLite and PostgreSQL.
 
 ## Blood-native authoring
 

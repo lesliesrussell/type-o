@@ -1,0 +1,95 @@
+namespace type_o
+
+const RELEASE_READY_PATH: str = "/_type-o/ready"
+
+@derive(std.Json)
+struct DeploymentCheck {
+    origin: str,
+    database: str,
+    port: u64,
+    authentication: str,
+    ready: bool,
+    migrations: Vec<MigrationEntry>,
+}
+
+fn require_release_build(site: str) -> str needs { std.sys.Fs } fails { BuildError, std.sys.IoError, std.Malformed } {
+    let dist = std.path.join(site, "dist")
+    if !has_output_marker(dist, MARKER, MARKER_CONTENT)? &&
+        !has_output_marker(dist, PREVIOUS_MARKER, PREVIOUS_MARKER_CONTENT)? {
+        fail BuildError { path: dist.clone(), message: "Run type-o build before checking a release" }
+    }
+    dist
+}
+
+fn check_release_tools(site: str, database: AppDatabase, postgres_configured: bool) needs { std.sys.Fs, std.sys.Env } fails { BuildError, std.sys.IoError } {
+    if database is .None { return }
+    let tool = if database is .PostgreSQL { "psql" } else { "sqlite3" }
+    if std.sys.which(tool, .AllowScripts).is_none() {
+        fail BuildError { path: site.clone(), message: "Install $tool on PATH" }
+    }
+    if database is .PostgreSQL {
+        if !postgres_configured {
+            fail BuildError { path: site.clone(), message: "Set PGDATABASE to the target PostgreSQL database" }
+        }
+        let library = std.sys.Env.var("TYPE_O_LIBPQ") ?? ""
+        if !library.is_empty() {
+            let resolved = std.sys.Fs.resolve(library) ?? ""
+            if resolved.is_empty() || std.sys.Fs.stat(resolved)?.kind != std.sys.FileKind.File {
+                fail BuildError { path: site.clone(), message: "TYPE_O_LIBPQ must point to an installed libpq library file" }
+            }
+        }
+    }
+}
+
+fn release_database_ready(site: str, database: AppDatabase) -> bool needs { std.sys.Fs, std.sys.Process } {
+    try {
+        match database {
+            .None => true,
+            .SQLite => {
+                let path = std.path.join(std.path.join(site, DATA_DIR), DATABASE)
+                if !std.sys.Fs.exists(path)? { return false }
+                sqlite(path, "SELECT count(*) >= 0 FROM sqlite_schema;", true, 2000000000)? == "1"
+            },
+            .PostgreSQL => run_postgres_script(site, "BEGIN READ ONLY; SELECT 1; COMMIT;", 2000000000)?.trim() == "1",
+        }
+    } catch {
+        BuildError { .. } | std.sys.IoError { .. } => false,
+    }
+}
+
+fn deployment_check(site: str) -> DeploymentCheck needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { BuildError, std.sys.IoError, std.Malformed } {
+    let dist = require_release_build(site)?
+    let config = release_app_config(site)?
+    if config.authentication is .Public && has_protected_actions(dist)? {
+        fail BuildError { path: site.clone(), message: "Protected actions require .TrustedProxy application authentication" }
+    }
+    require_proxy_key(site, config, std.sys.Env.var("TYPE_O_AUTH_KEY") ?? "")?
+    let postgres_configured = !(std.sys.Env.var("PGDATABASE") ?? "").is_empty()
+    check_release_tools(site, config.database, postgres_configured)?
+    let history = try { inspect_migrations(site, postgres_configured)? } catch {
+        BuildError { .. } => fail BuildError { path: site.clone(), message: "Cannot read migration history using the configured database connection" },
+        _ => ?,
+    }
+    let reachable = release_database_ready(site, config.database)
+    if !reachable && history.ready {
+        fail BuildError { path: site.clone(), message: "Release database is unavailable" }
+    }
+    DeploymentCheck {
+        origin: config.origin.clone(),
+        database: database_name(config.database),
+        port: config.port,
+        authentication: if config.authentication is .TrustedProxy { "trusted-proxy" } else { "public" },
+        ready: history.ready && reachable,
+        migrations: history.migrations.clone(),
+    }
+}
+
+fn format_deployment_check(status: DeploymentCheck, json: bool) -> str {
+    if json { return "${std.json.encode(status)}\n" }
+    let outcome = if status.ready { "ready" } else { "requires attention" }
+    let heading = "Release $outcome\nOrigin ${status.origin}\nPort ${status.port}\nAuthentication ${status.authentication}\n"
+    let history = format_migration_status(MigrationStatus {
+        engine: status.database.clone(), ready: status.ready, migrations: status.migrations.clone(),
+    }, false)
+    "$heading$history"
+}

@@ -9,6 +9,7 @@ struct DevState {
 fn source_snapshot(site: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
     let snapshot = Vec.new<str>()
     collect_sources(std.path.join(site, "src"), true, mut snapshot)?
+    collect_sources(std.path.join(site, "config"), true, mut snapshot)?
     collect_sources(std.path.join(site, "public"), false, mut snapshot)?
     collect_sources(std.path.join(site, "site.url"), false, mut snapshot)?
     collect_sources(std.path.join(site, "assets.json"), false, mut snapshot)?

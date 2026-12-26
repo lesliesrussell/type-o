@@ -6,8 +6,29 @@ const root = "../"
 <article class="prose">
   <h1>Deploy.</h1>
   <p class="intro">Deploy Blood apps behind a reverse proxy, configure identity, and manage database releases.</p>
-  <h2>Run a Blood app</h2>
-  <p>Place a native Blood package in <code>src/actions/&lt;name&gt;/</code>. The handler reads URL-encoded form data from stdin and writes HTML to stdout. Configure <code>site.url</code> with your public origin and run <code>type-o serve my-site 4321</code> behind an HTTPS reverse proxy. The repository includes a Caddy configuration.</p>
+  <h2 id="app-configuration">Configure a Blood app</h2>
+  <p>Create a Blood package in <code>config/</code> with <code>Package &#123; name: "app_settings" &#125;</code> in <code>config/package.blood</code>. Export the configuration function below in <code>config/app.blood</code>. Use <code>type-o config --sdk &gt; config/sdk.blood</code> to add the types and entry point.</p>
+  <pre><code>namespace app_config
+
+pub fn configure() -&gt; type_o_config.AppConfig &#123;
+    type_o_config.AppConfig &#123;
+        origin: "https://tracker.example.com",
+        database: .PostgreSQL,
+        port: 4321,
+        authentication: .TrustedProxy,
+    &#125;
+&#125;</code></pre>
+  <p>Choose <code>.None</code>, <code>.SQLite</code>, or <code>.PostgreSQL</code>. Keep the adapter consistent with the migration directory. The port applies to the loopback listener and an explicit port argument to <code>serve</code> overrides it. <code>.TrustedProxy</code> requires a <code>TYPE_O_AUTH_KEY</code> shared by the service and its identity proxy. Keep secrets in the service environment and use the same environment for preflight. Sites with <code>site.url</code> can continue to use it with inferred database and authentication settings.</p>
+  <p>The build validates the origin, adapter, and action authentication. It writes the release settings into the build so the server can load them without compiling configuration on startup. Rebuild after changing configuration.</p>
+  <h2 id="release-check">Check and start a release</h2>
+  <pre><code>type-o build ./my-site
+type-o check ./my-site
+type-o migrations ./my-site
+type-o migrate ./my-site
+type-o deploy --check ./my-site --json
+type-o serve ./my-site</code></pre>
+  <p>Review the migration list and take a backup before applying changes to a persistent database. The deploy check reads the compiled release settings, validates the required database CLI, tests connectivity, and compares migrations against recorded history. It exits with status 1 if the release cannot be checked or any migration is pending, a draft, modified, or missing. When inspection completes, <code>--json</code> outputs readiness and the migration entries. Invalid configuration and connection failures are reported on stderr. The check leaves the database and build output untouched.</p>
+  <p>Probe <code>http://127.0.0.1:4321/_type-o/ready</code> on the service host. It returns HTTP 200 when the configured database responds and HTTP 503 when the database is unavailable. Use the deploy check to verify migration history before routing traffic, and exercise an app route after startup to confirm the action runtime and proxy configuration.</p>
   <h2>Request logs</h2>
   <p><code>type-o serve</code> emits JSON request logs on stderr and returns an <code>X-Request-Id</code> header. Logs report the matched action, response status, timing, and failure category. The included Caddy configurations omit request URLs and headers from their access logs while retaining the response request ID.</p>
   <h2>Concurrent requests</h2>
@@ -25,12 +46,12 @@ const root = "../"
   <p>Add <code>--reversible</code> when generating a migration to create a forward file and a matching <code>down/</code> file. Fill in both before running <code>migrate</code>. Type-o records the rollback SQL when it applies the forward migration. Rollback uses that stored version.</p>
   <p><code>./type-o rollback ./tracker</code> reverses the latest recorded migration and removes its history entry in the same transaction. The migration then appears as pending. If the latest migration has no recorded rollback SQL, the command stops. Review the down script and back up the database before using it on persistent data. Keep transaction commands and database shell directives out of migration files.</p>
   <h2 id="sqlite-releases">SQLite releases</h2>
-  <p>Use the repository's <code>tools/deploy-app.py</code> for single-server SQLite apps such as Notebook and the team tracker. It stages <code>src/</code>, <code>public/</code>, <code>migrations/</code>, <code>site.url</code>, and <code>assets.json</code> when present. Run it on the target host with Python 3.10 or later, Blood, and the app's build dependencies. Use a private release directory writable by the app service account.</p>
-  <p>Configure your supervisor to run <code>/srv/notebook/current/type-o serve /srv/notebook/current 4321</code>. Supply an executable controller that accepts <code>start</code> and <code>stop</code> and controls only that service. With systemd, the controller can call <code>systemctl "$1" notebook.service</code> with the required service permissions. The stop command must wait for the server and its workers to exit. Point Caddy at the loopback server and choose a known static file for the direct HTTP health check.</p>
+  <p>Use the repository's <code>tools/deploy-app.py</code> for single-server SQLite apps such as Notebook and the team tracker. It stages <code>src/</code>, <code>public/</code>, <code>migrations/</code>, <code>site.url</code>, <code>assets.json</code>, and <code>config/</code> when present. Run it on the target host with Python 3.10 or later, Blood, and the app's build dependencies. Use a private release directory writable by the app service account.</p>
+  <p>Configure your supervisor to run <code>/srv/notebook/current/type-o serve /srv/notebook/current 4321</code>. Supply an executable controller that accepts <code>start</code> and <code>stop</code> and controls only that service. With systemd, the controller can call <code>systemctl "$1" notebook.service</code> with the required service permissions. The stop command must wait for the server and its workers to exit. Point Caddy at the loopback server and use <code>/_type-o/ready</code> for the direct HTTP health check.</p>
   <pre><code>release() {
   python3 tools/deploy-app.py /srv/notebook \
     --control /usr/local/bin/notebook-control \
-    --health-url http://127.0.0.1:4321/site.css "$@"
+    --health-url http://127.0.0.1:4321/_type-o/ready "$@"
 }
 release deploy v1 ./notebook --type-o ./type-o
 release backup /var/backups/notebook-v1.sqlite3
@@ -38,10 +59,10 @@ release restart
 release deploy v2 ./notebook --type-o ./type-o
 release rollback
 release restore restored-v1 /var/backups/notebook-v1.sqlite3</code></pre>
-  <p>The first deployment initializes an empty database. Subsequent deployments build before stopping the service, then copy the active database and migrate the copy. That step requires downtime. The candidate starts behind the configured proxy. The release is committed after the health probe returns HTTP 2xx. A failed build leaves the service running, and a failed migration or startup restores the prior release. If the process is interrupted mid-switch, run <code>release recover</code> to reinstate the prior release.</p>
+  <p>The first deployment initializes an empty database. Subsequent deployments build before stopping the service, then copy the active database, migrate the copy, and run the deploy check. That step requires downtime. The candidate starts behind the configured proxy. The release is committed after the health probe returns HTTP 2xx. A failed build leaves the service running, and a failed migration or startup restores the prior release. If the process is interrupted mid-switch, run <code>release recover</code> to reinstate the prior release.</p>
   <p>The release tool’s <code>release rollback</code> switches both the app and its database snapshot to the previous release. Writes made since the switch remain in the newer release's database. Backups use SQLite's snapshot API while the service runs and refuse to overwrite an existing file. Restore stages the current app with the backup, applies any pending migrations, and switches to a fresh release. Keep backups outside the release directory.</p>
   <h2 id="team-tracker">Team issue tracker</h2>
-  <p>Run <code>type-o new ./tracker tracker</code> to scaffold a SQLite app with authenticated Blood routes. Set <code>./tracker/site.url</code> to your public HTTPS origin. Follow the SQLite release workflow above with <code>./tracker</code> as the source, and run the included authenticated Caddy configuration with your identity gateway. Give the proxy and type-o service the same <code>TYPE_O_AUTH_KEY</code> and use the direct <code>/site.css</code> URL for the release health probe.</p>
+  <p>Run <code>type-o new ./tracker tracker</code> to scaffold a SQLite app with authenticated Blood routes. Set <code>./tracker/site.url</code> to your public HTTPS origin. Follow the SQLite release workflow above with <code>./tracker</code> as the source, and run the included authenticated Caddy configuration with your identity gateway. Give the proxy and type-o service the same <code>TYPE_O_AUTH_KEY</code> and use the direct <code>/_type-o/ready</code> URL for the release health probe.</p>
   <p>The first release starts with no projects. An operator provisions projects and membership in the active release database. Match <code>actor</code> to the username returned by your identity gateway. For example, run <code>sqlite3 /srv/tracker/current/.type-o-data/app.sqlite3</code> and enter the following statements with your project and account names.</p>
   <pre><code>PRAGMA foreign_keys = ON;
 BEGIN IMMEDIATE;
@@ -58,11 +79,19 @@ COMMIT;</code></pre>
   <p>With an empty PostgreSQL database named <code>tracker</code> already provisioned, run these commands in the configured connection environment.</p>
   <pre><code>./type-o new ./tracker tracker-postgres
 export PGDATABASE=tracker
-./type-o migrate ./tracker
 ./type-o build ./tracker
+./type-o migrate ./tracker
+./type-o deploy --check ./tracker
 ./type-o serve ./tracker 4321</code></pre>
-  <p>Set <code>tracker/site.url</code> and configure the identity gateway before serving. Provision membership with the same project and member columns shown above, using <code>psql</code>. PostgreSQL migrations live in <code>migrations/postgres/</code>. Type-o applies pending files in one transaction, serializes migration runs, and rejects changes to an applied file. Keep transaction commands and <code>psql</code> directives out of migration files.</p>
-  <p>Deploy the application behind Caddy and manage PostgreSQL backups and schema changes with your database workflow. The SQLite release tool manages file snapshots. PostgreSQL application releases and database recovery are managed independently. <a href="https://www.postgresql.org/docs/current/libpq-envars.html">libpq connection environment variables</a></p>
+  <p>Set the public origin and configure the identity gateway before serving. Provision membership with the same project and member columns shown above, using <code>psql</code>. PostgreSQL migrations live in <code>migrations/postgres/</code>. Type-o applies pending files in one transaction, serializes migration runs, and rejects changes to an applied file. Keep transaction commands and <code>psql</code> directives out of migration files.</p>
+  <h3 id="postgres-recovery">Recover a PostgreSQL release</h3>
+  <p>Keep the last checked release available and take a database backup before migrating. Stage and build the candidate separately. Review the migration list, apply pending migrations, run the deploy check, and probe the new server before switching traffic. A failed migration transaction leaves the previous schema in place.</p>
+  <p>If the candidate fails after a successful migration, switch to the previous app release when the schema is compatible. For an incompatible schema change, stop writes and review the stored down migration before considering <code>type-o rollback</code>. If recovery requires a backup, restore it into a separate database, point the previous release at that database, run the deploy check and a smoke request, then switch traffic. A backup restore returns data to the time of that backup.</p>
+  <pre><code>pg_dump --format=custom --file /var/backups/tracker-v1.dump
+createdb tracker_recovery
+pg_restore --exit-on-error --dbname tracker_recovery /var/backups/tracker-v1.dump
+PGDATABASE=tracker_recovery type-o deploy --check /srv/tracker/releases/v1</code></pre>
+  <p>Run <code>python3 tools/check-releases.py</code> to rehearse both backends, including SQLite snapshots and PostgreSQL backup restoration, with disposable databases. The rehearsal uses the PostgreSQL server and client tools on PATH. <a href="https://www.postgresql.org/docs/current/libpq-envars.html">libpq connection environment variables</a></p>
   <h3 id="duckdb-reports">DuckDB reports</h3>
   <p>With the DuckDB CLI on your path, run <code>./type-o report ./tracker</code> against either tracker backend. The command reads activity without modifying the source database. It outputs daily counts of created and edited issues per project as CSV. Run it as an operator with database access.</p>
   <pre><code>./type-o report ./tracker &gt; activity.csv

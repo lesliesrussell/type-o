@@ -73,7 +73,7 @@ fn copy_public(source: str, destination: str) needs { std.sys.Fs } fails { Build
     for entry in std.sys.Fs.list(source)? {
         let input = std.path.join(source, entry.name)
         let output = std.path.join(destination, entry.name)
-        if entry.name == ".type-o-actions" || entry.name == "_assets" {
+        if entry.name == ".type-o-actions" || entry.name == "_assets" || entry.name == APP_CONFIG_FILE {
             fail BuildError { path: input.clone(), message: "Reserved output directory" }
         }
         if entry.kind is .Dir {
@@ -101,6 +101,7 @@ fn build(site: str) -> u64 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } 
         }
     }
 
+    let config = compile_app_config(site, stage)?
     let output = std.path.join(stage, "output")
     std.sys.Fs.make_dir_all(output)?
     std.sys.write_text(std.path.join(output, MARKER), MARKER_CONTENT)?
@@ -112,7 +113,7 @@ fn build(site: str) -> u64 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } 
     let pages = std.path.join(site, "src/pages")
     let layout = std.path.join(site, "src/layouts/Content.typo")
     let count = if std.sys.Fs.exists(pages)? { build_pages(pages, "", output, layout)? } else { 0 }
-    count = count + build_collections(site, output, layout)?
+    count = count + build_collections(site, output, layout, config)?
     if count == 0 {
         fail BuildError { path: pages.clone(), message: "No pages or collection entries found" }
     }
@@ -120,6 +121,12 @@ fn build(site: str) -> u64 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } 
     rewrite_asset_tokens(output, assets)?
     let has_islands = build_islands(std.path.join(site, "src/islands"), output)?
     let has_actions = build_actions(std.path.join(site, "src/actions"), output)?
+    if config is .Some(app) {
+        if app.authentication is .Public && has_protected_actions(output)? {
+            fail BuildError { path: site.clone(), message: "Protected actions require .TrustedProxy application authentication" }
+        }
+        write_output(site, std.path.join(output, APP_CONFIG_FILE), std.json.encode(app))?
+    }
     if has_islands || has_actions {
         write_output(site, std.path.join(output, "_islands/loader.js"), ISLAND_LOADER)?
     }

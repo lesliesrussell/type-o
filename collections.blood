@@ -176,12 +176,14 @@ fn build_collection(directory: str, collection: str, templates: str, output: str
     count
 }
 
-fn build_collections(site: str, output: str, layout: str) -> u64 needs { std.sys.Fs } fails { BuildError, std.sys.IoError, std.Malformed } {
+fn build_collections(site: str, output: str, layout: str, app: Option<AppConfig> = .None) -> u64 needs { std.sys.Fs } fails { BuildError, std.sys.IoError, std.Malformed } {
     let root = std.path.join(site, "src/content")
     if !std.sys.Fs.exists(root)? { return 0 }
     let templates = std.path.join(site, "src/collections")
     let config = std.path.join(site, "site.url")
-    let origin = if std.sys.Fs.exists(config)? { origin_from(std.sys.Fs.read_text(config)?.trim(), config)? } else { "" }
+    let origin = if app is .Some(settings) { settings.origin.clone() }
+        else if std.sys.Fs.exists(config)? { origin_from(std.sys.Fs.read_text(config)?.trim(), config)? }
+        else { "" }
     let count: u64 = 0
     for collection in std.sys.Fs.list(root)? {
         if collection.kind != std.sys.FileKind.Dir || collection.name.starts_with(".") { continue }

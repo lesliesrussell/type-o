@@ -1,6 +1,7 @@
 namespace type_o
 
 fn rollback_migration(site: str, postgres_configured: bool) -> str needs { std.sys.Fs, std.sys.Process } fails { BuildError, std.sys.IoError, std.Malformed } {
+    check_compiled_database(site)?
     let directory = migration_directory(site)?
     if directory != std.path.join(site, "migrations") {
         if !postgres_configured {

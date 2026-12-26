@@ -134,7 +134,7 @@ class Deployment:
             if args.command == "deploy":
                 if (args.source / "migrations/postgres").exists():
                     raise ValueError("PostgreSQL releases require a separate database migration and backup workflow")
-                for name in ("src", "migrations", "public", "site.url", "assets.json"):
+                for name in ("src", "migrations", "public", "site.url", "assets.json", "config"):
                     source = args.source / name
                     if source.is_dir():
                         shutil.copytree(source, candidate / name)
@@ -155,6 +155,8 @@ class Deployment:
                 if args.command == "deploy" and current:
                     snapshot(self.release(current) / DATABASE, candidate / DATABASE)
                 subprocess.run([candidate / "type-o", "migrate", candidate], check=True)
+                if args.command == "deploy":
+                    subprocess.run([candidate / "type-o", "deploy", "--check", candidate], check=True)
                 candidate.rename(destination)
 
             self.switch(args.label, prepare)

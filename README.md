@@ -76,6 +76,18 @@ the same transaction. Run `type-o routes ./tracker` after building
 to inspect the generated endpoints. Start with the [resource guide](https://lesliesrussell.github.io/type-o/start/#generate-a-resource)
 for the route, authentication settings, and backend requirements.
 
+## Check a production release
+
+Use `type-o config --sdk` to define a typed Blood app configuration for the
+public origin, database, loopback port, and proxy authentication. Keep secrets
+in the service environment. Build and migrate the candidate, then run
+`type-o deploy --check ./tracker --json` before starting it. Probe
+`/_type-o/ready` on the loopback server after startup.
+
+`python3 tools/check-releases.py` rehearses a failed migration and recovery
+on both databases. See the [deployment guide](https://lesliesrussell.github.io/type-o/deploy/#release-check)
+for the release sequence and rollback procedures.
+
 ## Test an application over HTTP
 
 Run `./type-o test ./tracker` to run its Blood action tests and the request

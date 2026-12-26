@@ -108,6 +108,8 @@ struct Server {
     origin: str,
     production: bool,
     proxy_key: str,
+    database: AppDatabase,
+    site: str,
     build: std.sync.Mutex<BuildState>,
     actions: ActionRuntime,
     logs: std.sync.Mutex<()>,
@@ -203,6 +205,18 @@ fn serve_client(client: std.os.Fd, mut trace: RequestLog, deadline: u64, server:
     begin_request(server)
     defer end_request(server)
     let root = server.root
+    if server.production && path == RELEASE_READY_PATH {
+        trace.route = RELEASE_READY_PATH
+        if request.method == "POST" {
+            respond(client, mut trace, "405 Method Not Allowed", plain, "Method not allowed\n", false)?
+        } else if release_database_ready(server.site, server.database) {
+            respond(client, mut trace, "200 OK", plain, "Ready\n", head)?
+        } else {
+            trace.error = "database_unavailable"
+            respond(client, mut trace, "503 Service Unavailable", plain, "Unavailable\n", head)?
+        }
+        return
+    }
     if request.method == "POST" {
         if path.starts_with(ACTION_PREFIX) {
             serve_action(client, mut trace, request, root, server.origin, path, deadline, server.proxy_key, server.actions)?
@@ -280,31 +294,35 @@ fn accept_connections(listener: std.os.Fd, queue: std.sync.Channel<Connection>, 
     }
 }
 
-fn preview(site: str, port: u16, move dev: DevState, production: bool = false) needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys.Random, std.sys.Clock, std.tasks.Tasks } fails { BuildError, std.sys.IoError, std.Malformed } {
+fn preview(site: str, port: u16, move dev: DevState, production: bool = false, explicit_port: bool = false) needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys.Random, std.sys.Clock, std.tasks.Tasks } fails { BuildError, std.sys.IoError, std.Malformed } {
     let dist = std.path.join(site, "dist")
     if !std.sys.Fs.exists(dist)? || std.sys.Fs.stat(dist)?.kind != std.sys.FileKind.Dir {
         fail BuildError { path: dist.clone(), message: "Run the build command before previewing" }
     }
-    let config = std.path.join(site, "site.url")
-    if production && !std.sys.Fs.exists(config)? {
-        fail BuildError { path: config.clone(), message: "Set site.url to the public origin before running serve" }
+    let config = if production { release_app_config(site)? }
+        else { AppConfig { origin: "" } }
+    if production && config.database is .PostgreSQL && (std.sys.Env.var("PGDATABASE") ?? "").is_empty() {
+        fail BuildError { path: site.clone(), message: "Set PGDATABASE to the target PostgreSQL database" }
     }
-    let proxy_key = if production { std.sys.Env.var("TYPE_O_AUTH_KEY") ?? "" } else { "" }
-    let configured_origin = if production { origin_from(std.sys.Fs.read_text(config)?.trim(), config)? } else { "" }
+    let proxy_key = if production && config.authentication is .TrustedProxy { std.sys.Env.var("TYPE_O_AUTH_KEY") ?? "" } else { "" }
+    if production && std.sys.Fs.exists(std.path.join(dist, APP_CONFIG_FILE))? {
+        require_proxy_key(site, config, proxy_key)?
+    }
     let prefix = request_id_prefix()?
-    let addr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001u32 }, port }
+    let listen_port = if production && !explicit_port { config.port.to_u16() } else { port }
+    let addr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001u32 }, port: listen_port }
     let listener = std.sys.Net.listen(addr, std.sys.ListenOptions {})?
     defer std.sys.Net.close_quiet(move listener)
     let actual_port = std.sys.Net.local_port(listener)?
     let local = "http://127.0.0.1:$actual_port"
-    let origin = if production { configured_origin } else { local.clone() }
+    let origin = if production { config.origin.clone() } else { local.clone() }
     if production {
         std.sys.Stdio.write_out("Serving $origin via $local/\n")?
     } else {
         std.sys.Stdio.write_out("Preview at $local/\n")?
     }
     let server = Server {
-        root: dist.clone(), origin, production, proxy_key,
+        root: dist.clone(), origin, production, proxy_key, database: config.database.clone(), site: site.clone(),
         build: std.sync.Mutex.new(BuildState { dev: move dev, active: 0 }),
         actions: action_runtime(),
         logs: std.sync.Mutex.new(()),
@@ -312,7 +330,7 @@ fn preview(site: str, port: u16, move dev: DevState, production: bool = false) n
     let queue = std.sync.Channel.new<Connection>(HTTP_QUEUE)
     defer std.sync.Channel.close_drain(move queue) { move pending => std.sys.Net.close_quiet(move pending.client) }
     defer {
-        let Server { root: _, origin: _, production: _, proxy_key: _, build, actions, logs } = move server
+        let Server { root: _, origin: _, production: _, proxy_key: _, database: _, site: _, build, actions, logs } = move server
         let _ = std.sync.Mutex.into_inner(move build)
         let _ = std.sync.Mutex.into_inner(move logs)
         close_action_runtime(move actions)

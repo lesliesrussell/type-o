@@ -64,9 +64,9 @@ fn stop_test_postgres(folder: str, env: Vec<str>) -> bool needs { std.sys.Proces
     }
 }
 
-fn test_server_url(mut server: std.sys.IoChild, path: str) -> str fails { BuildError, std.sys.IoError } {
+fn test_server_url(mut server: std.sys.IoChild, path: str, origin: str) -> str fails { BuildError, std.sys.IoError } {
     let output = std.bytes.Bytes.new()
-    let prefix = "Serving $REQUEST_TEST_ORIGIN via http://127.0.0.1:"
+    let prefix = "Serving $origin via http://127.0.0.1:"
     let deadline = std.perf.now_ns() + 10000000000
     while std.perf.now_ns() < deadline && output.len() < 1024 {
         let remaining = deadline - std.num.min(deadline, std.perf.now_ns())
@@ -97,13 +97,15 @@ fn request_tests_at(site: str, suite: str, executable: str) needs { std.sys.Fs, 
     let app = std.path.join(folder, "app")
     let tests = std.path.join(folder, "tests")
     copy_request_inputs(suite, tests)?
-    for name in ["src", "public", "migrations"] {
+    for name in ["src", "public", "migrations", "config"] {
         let input = std.path.join(site, name)
         if std.sys.Fs.exists(input)? { copy_request_inputs(input, std.path.join(app, name))? }
     }
-    let site_url = std.path.join(site, "site.url")
-    if std.sys.Fs.exists(site_url)? {
-        let _ = std.sys.Fs.copy_file(site_url, std.path.join(app, "site.url"))?
+    for name in ["site.url", "assets.json"] {
+        let input = std.path.join(site, name)
+        if std.sys.Fs.exists(input)? {
+            let _ = std.sys.Fs.copy_file(input, std.path.join(app, name))?
+        }
     }
     let env = request_test_environment()
     let postgres = std.sys.Fs.exists(std.path.join(app, "migrations/postgres"))?
@@ -126,17 +128,18 @@ fn request_tests_at(site: str, suite: str, executable: str) needs { std.sys.Fs, 
         if postgres && (std.sys.Fs.exists(pid_file) ?? false) { preserve = !stop_test_postgres(folder, env) }
     }
     if postgres { start_test_postgres(folder, env)? }
-    let _ = request_test_run(executable, ["migrate", app.clone()], env)?
     let _ = request_test_run(executable, ["build", app.clone()], env)?
+    let _ = request_test_run(executable, ["migrate", app.clone()], env)?
     let key = "$nonce${request_id_prefix()?}${request_id_prefix()?}"
     std.sys.write_text(std.path.join(app, "site.url"), REQUEST_TEST_ORIGIN)?
+    let origin = release_app_config(app)?.origin
     env.push("TYPE_O_AUTH_KEY=${key}")
     let serve = std.sys.command(executable)
     serve.args = ["serve", app.clone(), "0"]
     serve.env = .Some(env.clone())
     let server = std.sys.spawn_io(serve, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true })?
     defer std.sys.IoChild.abort(move server)
-    let url = test_server_url(mut server, suite)?
+    let url = test_server_url(mut server, suite, origin)?
     let route_dir = std.path.join(app, "dist/.type-o-actions")
     let links: Vec<RouteLink> = []
     for page in read_route_index(route_dir)? {
@@ -148,7 +151,7 @@ fn request_tests_at(site: str, suite: str, executable: str) needs { std.sys.Fs, 
     std.sys.write_text(routes, std.json.encode(links))?
     env.push("TYPE_O_TEST_ROUTES=${routes}")
     env.push("TYPE_O_TEST_URL=${url}")
-    env.push("TYPE_O_TEST_ORIGIN=${REQUEST_TEST_ORIGIN}")
+    env.push("TYPE_O_TEST_ORIGIN=$origin")
     env.push("TYPE_O_TEST_DATABASE=${if postgres { "postgres" } else { "sqlite" }}")
     env.push("TYPE_O_TEST_SITE=${app}")
     let report = try { request_test_run("blood", ["test", "--json"], env, tests)? } catch {
