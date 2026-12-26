@@ -1,0 +1,239 @@
+namespace type_o
+
+fn tracker_site(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let action = std.path.join(path, "src/actions/tracker")
+    let migrations = std.path.join(path, "migrations")
+    std.sys.Fs.make_dir_all(action)?
+    std.sys.Fs.make_dir_all(migrations)?
+    std.sys.write_text(std.path.join(action, "package.blood"), APP_PACKAGE.replace("\"notes\"", "\"tracker\"").replace("notes.main", "tracker.main"))?
+    std.sys.write_text(std.path.join(action, "action_contract.blood"), TRACKER_CONTRACT)?
+    std.sys.write_text(std.path.join(action, "type_o_forms.blood"), ACTION_CONTRACT_SUPPORT)?
+    std.sys.write_text(std.path.join(action, "main.blood"), TRACKER_ACTION)?
+    std.sys.write_text(std.path.join(action, "worker.blood"), APP_WORKER.replace("namespace notes", "namespace tracker"))?
+    std.sys.write_text(std.path.join(action, "sqlite.blood"), SQLITE_API_SOURCE)?
+    std.sys.write_text(std.path.join(action, "sqlite_bridge.c"), SQLITE_BRIDGE_SOURCE)?
+    std.sys.write_text(std.path.join(migrations, "001_tracker.sql"), TRACKER_SCHEMA)?
+    std.sys.write_text(std.path.join(path, "src/pages/index.typo"), TRACKER_FALLBACK)?
+    std.sys.write_text(std.path.join(path, "public/site.css"), APP_CSS)?
+}
+
+const TRACKER_FALLBACK: str = r#"<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Team tracker</title><link rel="stylesheet" href="./site.css">
+<main><h1>Team tracker</h1><p>Open the running app through its identity gateway.</p></main></html>
+"#
+
+const TRACKER_CONTRACT: str = r#"namespace type_o_action
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let contract = type_o_forms.Contract {
+        pages: ["/", "/projects/[project]/", "/projects/[project]/issues/[issue]/"],
+        response: "page",
+        execution: "worker",
+        authenticated: true,
+        fragments: true,
+        live_queries: true,
+        fields: (tracker.Input {}).fields_json(),
+    }
+    std.sys.Stdio.write_out(std.json.encode(contract))?
+}
+"#
+
+const TRACKER_SCHEMA: str = r#"CREATE TABLE projects (
+    id INTEGER PRIMARY KEY CHECK (id > 0),
+    name TEXT NOT NULL
+);
+CREATE TABLE members (
+    project_id INTEGER NOT NULL REFERENCES projects(id),
+    actor TEXT NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('editor', 'viewer')),
+    PRIMARY KEY (project_id, actor)
+);
+CREATE INDEX members_actor ON members(actor, project_id);
+CREATE TABLE issues (
+    id INTEGER PRIMARY KEY CHECK (id > 0),
+    project_id INTEGER NOT NULL REFERENCES projects(id),
+    title TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'closed')),
+    revision INTEGER NOT NULL DEFAULT 1
+);
+CREATE INDEX issues_project ON issues(project_id, id);
+CREATE TABLE activity (
+    id INTEGER PRIMARY KEY,
+    issue_id INTEGER NOT NULL REFERENCES issues(id),
+    actor TEXT NOT NULL,
+    event TEXT NOT NULL CHECK (event IN ('created', 'edited')),
+    timestamp TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX activity_issue ON activity(issue_id, id);
+"#
+
+const TRACKER_ACTION: str = r##"namespace tracker
+
+@derive(std.Json, type_o_forms.Fields)
+pub struct Input {
+    @type_o_forms.Fields(context) live: bool = false,
+    @type_o_forms.Fields(context) read: bool = false,
+    @type_o_forms.Fields(context) actor: str = "",
+    @type_o_forms.Fields(path, max_bytes: 19) project: u64 = std.u64.MAX,
+    @type_o_forms.Fields(path, max_bytes: 19) issue: u64 = std.u64.MAX,
+    @type_o_forms.Fields(query, max_bytes: 240) q: str = "",
+    @type_o_forms.Fields(max_bytes: 19) board: u64 = 0,
+    @type_o_forms.Fields(max_bytes: 19) ticket: u64 = 0,
+    @type_o_forms.Fields(max_bytes: 19) revision: u64 = 0,
+    @type_o_forms.Fields(max_bytes: 240) title: str = "",
+    @type_o_forms.Fields(max_bytes: 12) status: str = "",
+}
+
+@derive(std.Json)
+struct Patch {
+    id: str,
+    mode: str = "replace",
+    html: str,
+}
+
+@derive(std.Json)
+struct Page {
+    status: u64 = 200,
+    html: str = "",
+    patches: Vec<Patch> = [],
+}
+
+fn number(value: i64) -> type_o_sqlite.Value { .Integer { value } }
+fn text(value: str) -> type_o_sqlite.Value { .Text { value: value.clone() } }
+
+fn escape(value: str) -> str {
+    value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+}
+
+fn document(title: str, body: str, live: bool = false) -> str {
+    let label = escape(title)
+    let loader = if live { "<!-- type-o:live -->" } else { "" }
+    "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>$label · Team tracker</title><link rel=\"stylesheet\" href=\"/site.css\">$body$loader</html>"
+}
+
+fn failure(status: u64, message: str) -> Page {
+    Page { status, html: document(message, "<main><p><a href=\"/\">Your projects</a></p><h1>$message</h1></main>") }
+}
+
+fn dashboard(db: type_o_sqlite.Connection, actor: str) -> Page needs { type_o_sqlite.Native } fails { type_o_sqlite.Error } {
+    let projects = type_o_sqlite.query(db, "SELECT p.id, p.name FROM projects p JOIN members m ON m.project_id = p.id WHERE m.actor = ? ORDER BY p.name, p.id", [text(actor)])?
+    let body = "<main><h1>Your projects</h1>"
+    if projects.is_empty() {
+        body.push("<p>You do not have access to any projects.</p>")
+    } else {
+        body.push("<ul>")
+        for row in projects {
+            let id = type_o_sqlite.integer(row, 0)?
+            let name = escape(type_o_sqlite.text(row, 1)?)
+            body.push("<li><a href=\"/projects/$id/\">$name</a></li>")
+        }
+        body.push("</ul>")
+    }
+    body.push("</main>")
+    Page { html: document("Your projects", body) }
+}
+
+fn project_page(db: type_o_sqlite.Connection, project: i64, name: str, editor: bool, q: str, live: bool, created: bool) -> Page needs { type_o_sqlite.Native } fails { type_o_sqlite.Error } {
+    let rows = type_o_sqlite.query(db, "SELECT id, title, status FROM issues WHERE project_id = ? AND instr(lower(title), lower(?)) > 0 ORDER BY id DESC LIMIT 50", [number(project), text(q)])?
+    let list = "<section id=\"tracker-list\"><h2>Issues</h2>"
+    if rows.is_empty() {
+        list.push("<p>No matching issues.</p>")
+    } else {
+        list.push("<ul>")
+        for row in rows {
+            let id = type_o_sqlite.integer(row, 0)?
+            let title = escape(type_o_sqlite.text(row, 1)?)
+            let status = escape(type_o_sqlite.text(row, 2)?)
+            list.push("<li><a href=\"/projects/$project/issues/$id/\">$title</a> · $status</li>")
+        }
+        list.push("</ul>")
+    }
+    list.push("</section>")
+    if live { return Page { patches: [Patch { id: "tracker-list", html: list }] } }
+
+    let label = escape(name)
+    let query = escape(q)
+    let body = "<main id=\"team-project\" data-live-region data-live-interval=\"5000\"><p><a href=\"/\">Your projects</a></p><h1>$label</h1><form method=\"get\" action=\"/projects/$project/\"><label for=\"issue-search\">Search titles</label><input type=\"search\" id=\"issue-search\" name=\"q\" value=\"$query\" maxlength=\"240\"><button>Search</button></form>"
+    if q.is_empty() {
+        body.push("<a href=\"/projects/$project/\" data-live-refresh hidden>Refresh issues</a>")
+    }
+    if created { body.push("<p role=\"status\">Issue created.</p>") }
+    if editor {
+        body.push("<form action=\"/_actions/tracker\" method=\"post\"><input type=\"hidden\" name=\"board\" value=\"$project\"><label for=\"new-title\">New issue title</label><input id=\"new-title\" name=\"title\" maxlength=\"240\" required><button>Create issue</button></form>")
+    }
+    body.push("$list</main>")
+    Page { status: if created { 201 } else { 200 }, html: document(name, body, q.is_empty()) }
+}
+
+fn issue_page(db: type_o_sqlite.Connection, row: type_o_sqlite.Row, project: i64, issue: i64, editor: bool, status: u64) -> Page needs { type_o_sqlite.Native } fails { type_o_sqlite.Error } {
+    let title = type_o_sqlite.text(row, 0)?
+    let label = escape(title)
+    let state = type_o_sqlite.text(row, 1)?
+    let revision = type_o_sqlite.integer(row, 2)?
+    let body = "<main><p><a href=\"/projects/$project/\">Back to project</a></p><h1>$label</h1><p>Status: $state</p>"
+    if status == 409 { body.push("<p role=\"alert\">Someone edited this issue. Review the latest version before saving again.</p>") }
+    if editor {
+        let open = if state == "open" { " selected" } else { "" }
+        let closed = if state == "closed" { " selected" } else { "" }
+        body.push("<form action=\"/_actions/tracker\" method=\"post\"><input type=\"hidden\" name=\"board\" value=\"$project\"><input type=\"hidden\" name=\"ticket\" value=\"$issue\"><input type=\"hidden\" name=\"revision\" value=\"$revision\"><label for=\"edit-title\">Issue title</label><input id=\"edit-title\" name=\"title\" value=\"$label\" maxlength=\"240\" required><label for=\"issue-status\">Status</label><select id=\"issue-status\" name=\"status\"><option value=\"open\"$open>Open</option><option value=\"closed\"$closed>Closed</option></select> <button>Save issue</button></form>")
+    }
+    let history = type_o_sqlite.query(db, "SELECT actor, event, timestamp FROM activity WHERE issue_id = ? ORDER BY id DESC LIMIT 50", [number(issue)])?
+    body.push("<h2>Activity</h2><ul>")
+    for entry in history {
+        let actor = escape(type_o_sqlite.text(entry, 0)?)
+        let event = escape(type_o_sqlite.text(entry, 1)?)
+        let timestamp = escape(type_o_sqlite.text(entry, 2)?)
+        body.push("<li>$actor $event this issue · $timestamp UTC</li>")
+    }
+    body.push("</ul></main>")
+    Page { status, html: document(title, body) }
+}
+
+fn scoped(db: type_o_sqlite.Connection, input: Input) -> Page needs { type_o_sqlite.Native } fails { type_o_sqlite.Error } {
+    let project_key = if input.read { input.project } else { input.board }
+    let issue_key = if input.read && input.issue == std.u64.MAX { 0 } else if input.read { input.issue } else { input.ticket }
+    if project_key == 0 || project_key > std.i64.MAX.to_u64() { return failure(404, "Project not found") }
+    if issue_key > std.i64.MAX.to_u64() || (input.read && input.issue == 0) { return failure(404, "Issue not found") }
+    let project = project_key.to_i64()
+    let issue = issue_key.to_i64()
+    let projects = type_o_sqlite.query(db, "SELECT p.name, m.role FROM projects p JOIN members m ON m.project_id = p.id WHERE p.id = ? AND m.actor = ?", [number(project), text(input.actor)])?
+    if projects.is_empty() { return failure(404, "Project not found") }
+    let editor = type_o_sqlite.text(projects[0], 1)? == "editor"
+    let name = type_o_sqlite.text(projects[0], 0)?
+    if !input.read && !editor { return failure(403, "You can view this project but cannot edit it") }
+    let title = input.title.trim()
+    if !input.read && title.is_empty() { return failure(422, "Enter an issue title") }
+    if issue == 0 {
+        if !input.read {
+            type_o_sqlite.execute(db, "INSERT INTO issues(project_id, title) VALUES (?, ?)", [number(project), text(title)])?
+            type_o_sqlite.execute(db, "INSERT INTO activity(issue_id, actor, event) VALUES (last_insert_rowid(), ?, 'created')", [text(input.actor)])?
+        }
+        return project_page(db, project, name, editor, input.q.trim(), input.live && input.read, !input.read)?
+    }
+    let statement = "SELECT title, status, revision FROM issues WHERE project_id = ? AND id = ?"
+    let params: Vec<type_o_sqlite.Value> = [number(project), number(issue)]
+    let rows = type_o_sqlite.query(db, statement, params.clone())?
+    if rows.is_empty() { return failure(404, "Issue not found") }
+    if input.read { return issue_page(db, rows[0], project, issue, editor, 200)? }
+    if input.revision != type_o_sqlite.integer(rows[0], 2)?.to_u64() {
+        return issue_page(db, rows[0], project, issue, editor, 409)?
+    }
+    if input.status != "open" && input.status != "closed" { return failure(422, "Choose an issue status") }
+    type_o_sqlite.execute(db, "UPDATE issues SET title = ?, status = ?, revision = revision + 1 WHERE project_id = ? AND id = ?",
+        [text(title), text(input.status), number(project), number(issue)])?
+    type_o_sqlite.execute(db, "INSERT INTO activity(issue_id, actor, event) VALUES (?, ?, 'edited')", [number(issue), text(input.actor)])?
+    let saved = type_o_sqlite.query(db, statement, params)?
+    issue_page(db, saved[0], project, issue, editor, 200)?
+}
+
+fn handle(db: type_o_sqlite.Connection, input: Input) -> Page needs { type_o_sqlite.Native } fails { type_o_sqlite.Error } {
+    if input.read {
+        if input.project == std.u64.MAX { return dashboard(db, input.actor)? }
+        return scoped(db, input)?
+    }
+    type_o_sqlite.transaction(db) { connection =>
+        try { .Ok(scoped(connection, input)?) } catch { error => .Err(error) }
+    }?
+}
+"##

@@ -18,6 +18,6 @@ const title = "Trail notes"
   <h2>Collections</h2>
   <p>Store entries under <code>src/content/&lt;collection&gt;/</code>. Optional JSON frontmatter supplies a title, date, summary, and tags. Entries are date-sorted, with ten per page. Put a custom index at <code>src/collections/&lt;collection&gt;.typo</code>. Set <code>site.url</code> to your public origin to produce an RSS feed.</p>
   <h2>Assets</h2>
-  <p>Files in <code>public/</code> are copied into the build. List files in <code>assets.json</code> for fingerprinted URLs and optional responsive image widths. Resizing uses <code>sips</code> on macOS or ImageMagick elsewhere. Both starters include a responsive image component and support local fonts through CSS.</p>
+  <p>Files in <code>public/</code> are copied into the build. List files in <code>assets.json</code> for fingerprinted URLs and optional responsive image widths. Resizing uses <code>sips</code> on macOS or ImageMagick elsewhere. Scaffolded projects include a responsive image component and support local fonts through CSS.</p>
   <a class="text-next" href="../deploy/">Read the deployment guide ↗</a>
 </article>

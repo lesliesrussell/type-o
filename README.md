@@ -2,14 +2,14 @@
 
 A Blood-first web framework with a static site generator written in Blood.
 The project takes inspiration from Astro's static pages and interactive islands.
-Application logic and tooling are written in Blood. Pages can opt into a
+App authors write application logic in Blood. Pages can opt into a
 framework-provided JavaScript loader that connects browser controls to Blood
 WebAssembly or enhances native Blood form actions. Pages that omit the loader
 run zero JavaScript.
 
 ## Project documentation
 
-The documentation site is built with type-o. Edit the [site sources](website/)
+The [public documentation](https://lesliesrussell.github.io/type-o/) is built with type-o. Edit the [site sources](website/)
 and regenerate the [GitHub Pages output](docs/) from the repository root:
 
 ```sh
@@ -70,6 +70,21 @@ For production, run `type-o migrate notebook`, `type-o build notebook`, then
 `type-o serve notebook`. Set `site.url` and use the reverse proxy described
 below. Back up `.type-o-data/app.sqlite3` using SQLite's backup tools. The
 database lives outside `dist/` and survives rebuilds.
+
+## Create a team issue tracker
+
+```sh
+./type-o new ./tracker tracker
+```
+
+The tracker uses SQLite, typed Blood actions, and authenticated project routes.
+Editors create and update issues. Viewers read and search the projects they
+belong to. The project list refreshes in the browser, and revision checks
+reject stale edits. Issue activity records the verified account.
+
+Set `tracker/site.url` to the app's HTTPS origin. Deploy behind the authenticated
+Caddy configuration and provision projects and memberships as described in the
+[team tracker deployment guide](https://lesliesrussell.github.io/type-o/deploy/#team-tracker).
 
 ## Build the framework fixture
 
@@ -524,6 +539,15 @@ python3 tools/check-auth.py --caddy /path/to/caddy --authelia /path/to/authelia
 
 Build the type-o CLI first. The check also needs Blood, SQLite, and
 `curl`. It stops the services and removes its temporary files when done.
+
+Run the tracker scenario with actual Caddy and Authelia sessions. Add
+`--chromium` with the Python Playwright package installed to verify sign-in,
+live refresh, viewer permissions, and conflicting edits in separate browser
+sessions.
+
+```sh
+python3 tools/check-auth.py --tracker --chromium /path/to/chromium
+```
 
 ### Enhance forms in place
 

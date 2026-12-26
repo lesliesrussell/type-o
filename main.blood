@@ -5,7 +5,7 @@ const VERSION: str = "0.3.0"
 const USAGE: str = r#"type-o · Blood static site tools
 
 Usage
-  type-o new <directory> [fieldnote|waypoint|app]   Create a site from a starter
+  type-o new <directory> [fieldnote|waypoint|app|tracker]   Create a site from a starter
   type-o build [site-directory]                Generate HTML and Wasm in dist/
   type-o test [site-directory]                 Run the site’s Blood action tests
   type-o migrate [site-directory]              Apply pending SQLite migrations

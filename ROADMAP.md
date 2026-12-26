@@ -16,7 +16,7 @@ need browser behavior opt into one framework-provided loader.
   boards, native forms, inline errors, live search, drag-and-drop, and
   concurrent revision checks.
 
-## Shipped in the working tree
+## Implemented
 
 - [x] Static sites with file-based pages, components, layouts, Markdown
   collections, and asset processing.
@@ -68,13 +68,14 @@ Production workflow milestones verified. Continue with Blood-authored browser fe
 
 ## Prove it on a team app
 
-- [ ] Build an issue tracker using the public type-o APIs.
-- [ ] Ship accounts, project permissions, search, an activity history, and
-  live updates in that app.
-- [ ] Verify per-account access and conflicting edits through the normal
-  browser and HTTP workflows.
-- [ ] Deploy the issue tracker using the same instructions available to a
-  new type-o user.
+- [x] Build the SQLite team issue tracker using the public type-o APIs.
+- [x] Integrate gateway identities, project roles, search, issue activity, and
+  live project lists.
+- [x] Verify per-account access and conflicting edits in separate Chromium
+  sessions through Caddy and Authelia. Checked viewer permissions, live
+  project refresh, and attribution of the winning edit.
+- [ ] Put the tracker on a shared host using the public release workflow.
+  The first release and restart were exercised on loopback.
 
 ## Make adoption easy
 
@@ -93,10 +94,9 @@ Production workflow milestones verified. Continue with Blood-authored browser fe
   dispatch, worker lifetimes, and HTTP connections.
 - `islands.blood` contains the shared loader. Daymark lives in
   `src/actions/todo/` and `public/todo.css`. The Notebook starter is defined
-  in `app_starter.blood`.
-- Last runtime verification passed all 20 framework tests and the loopback
-  tests for concurrency, worker recovery, and app compatibility. The test
-  servers were stopped.
+  in `app_starter.blood` and the team tracker in `tracker_starter.blood`.
+- Last verification passed all 20 framework tests and the tracker HTTPS and
+  Chromium suites. The staging services were stopped.
 - After code changes, run `blood check`, `blood test`, and `./type-o test`.
   After public docs changes, run `./tools/build-docs.sh`. Benchmarking is
   deferred while the authoring and production gaps are addressed.

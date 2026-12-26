@@ -7,7 +7,7 @@ const root = "./"
 ---
 <section class="intro-block" aria-labelledby="title">
   <h1 id="title">A <mark>static site generator</mark> written in Blood.</h1>
-  <p>Write pages in <code>.typo</code> or Markdown. Compile Blood to <mark>WebAssembly</mark> or handle HTML forms on a native server.<br>Pages use <mark>zero JavaScript by default</mark>. Wasm islands opt into a small browser loader.</p>
+  <p>Write pages in <code>.typo</code> or Markdown. Compile Blood to <mark>WebAssembly</mark> or handle HTML forms on a native server.<br>Pages use <mark>zero JavaScript by default</mark>. Interactive pages can use a generated browser loader. App authors write Blood, HTML, and CSS.</p>
   <fieldset class="quickstart">
     <legend class="visually-hidden">Choose a starter</legend>
     <input type="radio" name="starter" id="mode-fieldnote" checked>
@@ -53,6 +53,6 @@ const title = <b>"Field notes"</b>
   <div class="manual-grid">
     <ManualLink href="./start/" title="Get started"><p>Build the CLI, pick a starter, and preview your first page.</p></ManualLink>
     <ManualLink href="./reference/" title="Reference"><p>Layouts, components, collections, and fingerprinted assets.</p></ManualLink>
-    <ManualLink href="./deploy/" title="Deploy"><p>Static hosting, native form actions, and Wasm packages.</p></ManualLink>
+    <ManualLink href="./deploy/" title="Deploy"><p>Static hosting, native Blood apps, and authenticated team apps.</p></ManualLink>
   </div>
 </section>

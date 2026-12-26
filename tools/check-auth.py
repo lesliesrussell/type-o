@@ -5,6 +5,7 @@ import argparse
 from contextlib import ExitStack, contextmanager
 import json
 import os
+import re
 from pathlib import Path
 import secrets
 import shutil
@@ -206,6 +207,127 @@ def check_sessions(directory, app_origin, auth_origin, backend_origin, users):
     assert status == 422
 
 
+def seed_tracker(site):
+    import sqlite3
+
+    with sqlite3.connect(site / ".type-o-data/app.sqlite3") as db:
+        db.executemany("INSERT INTO projects(id, name) VALUES (?, ?)",
+                       [(1, "Shared project"), (2, "Private project")])
+        db.executemany("INSERT INTO members(project_id, actor, role) VALUES (?, ?, ?)", [
+            (1, "alice", "editor"), (1, "bob", "editor"), (1, "viewer", "viewer"),
+            (2, "alice", "editor"),
+        ])
+
+
+def check_tracker(send):
+    status, body = send("bob", "/")
+    assert status == 200 and "Shared project" in body and "Private project" not in body
+    assert send("bob", "/projects/2/")[0] == 404
+    assert send("outsider", "/projects/1/")[0] == 404
+    assert send("viewer", "/projects/1/", {"board": 1, "title": "Forbidden"})[0] == 403
+    assert send("bob", "/projects/2/", {"board": 2, "title": "Forbidden"})[0] == 404
+
+    status, body = send("alice", "/projects/1/", {"board": 1, "title": "Keyboard issue"})
+    assert status == 201 and "Keyboard issue" in body
+    status, body = send("alice", "/projects/2/", {"board": 2, "title": "Private issue"})
+    assert status == 201 and "Private issue" in body
+    route = "/projects/1/issues/1/"
+    for user in ("alice", "bob"):
+        status, body = send(user, route)
+        assert status == 200 and 'name="revision" value="1"' in body
+    status, body = send("viewer", route)
+    assert status == 200 and "Save issue" not in body
+    assert send("bob", "/projects/1/issues/2/")[0] == 404
+    assert send("bob", route, {"board": 1, "ticket": 2, "revision": 1, "title": "Wrong project", "status": "closed"})[0] == 404
+
+    change = {"board": 1, "ticket": 1, "revision": 1, "title": "Keyboard issue resolved", "status": "closed"}
+    assert send("viewer", route, change)[0] == 403
+    status, body = send("bob", route, change)
+    assert status == 200 and "bob edited this issue" in body and "alice created this issue" in body
+    status, body = send("alice", route, {**change, "title": "Stale replacement"})
+    assert status == 409 and "Keyboard issue resolved" in body and "Stale replacement" not in body
+    status, body = send("alice", "/projects/1/?q=resolved")
+    assert status == 200 and "Keyboard issue resolved" in body
+    assert "No matching issues." in send("alice", "/projects/1/?q=missing")[1]
+    status, body = send("alice", "/projects/1/", live=True)
+    patch = json.loads(body)["patches"][0]
+    assert status == 200 and patch["id"] == "tracker-list" and "Keyboard issue resolved" in patch["html"]
+    assert send("bob", "/projects/2/", live=True)[0] == 404
+
+
+def check_tracker_sessions(directory, app_origin, auth_origin, users):
+    jars = {name: directory / f"{name}.cookies" for name in users}
+    portal_headers = (("Content-Type", "application/json"), ("Origin", auth_origin))
+    assert request(directory, app_origin, "/projects/1/")[0] in {302, 303, 401, 403}
+    for name, password in users.items():
+        status, payload = request(
+            directory, auth_origin, "/api/firstfactor", jar=jars[name], headers=portal_headers,
+            data=json.dumps({"username": name, "password": password, "targetURL": app_origin + "/"}),
+        )
+        assert status == 200 and json.loads(payload)["status"] == "OK", f"{name} sign-in failed"
+
+    def send(user, path, fields=None, *, live=False):
+        headers = []
+        if live:
+            headers.append(("X-Type-O-Live", "1"))
+        if fields is not None:
+            path = "/_actions/tracker"
+            headers.extend((("Content-Type", "application/x-www-form-urlencoded"), ("Origin", app_origin)))
+        return request(directory, app_origin, path, jar=jars[user], headers=headers,
+                       data=urlencode(fields) if fields is not None else None)
+
+    check_tracker(send)
+
+
+def check_tracker_browser(chromium, app_origin, auth_origin, users):
+    from playwright.sync_api import expect, sync_playwright
+
+    resolver = f"MAP {APP_HOST} 127.0.0.1, MAP {AUTH_HOST} 127.0.0.1"
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(executable_path=chromium, args=[
+            f"--host-resolver-rules={resolver}", "--no-proxy-server",
+        ])
+        try:
+            def sign_in(name):
+                # The staging gateway uses a private CA. The curl suite separately
+                # verifies that chain against Caddy's generated root.
+                page = browser.new_context(ignore_https_errors=True).new_page()
+                page.goto(app_origin + "/projects/1/")
+                expect(page).to_have_url(re.compile(re.escape(auth_origin)))
+                page.locator('input[autocomplete="username"], #username-textfield').fill(name)
+                page.locator('input[type="password"]').fill(users[name])
+                page.get_by_role("button", name=re.compile("sign in", re.IGNORECASE)).click()
+                expect(page.get_by_role("heading", name="Shared project")).to_be_visible()
+                return page
+
+            alice, bob, viewer = (sign_in(name) for name in ("alice", "bob", "viewer"))
+            title = "Browser revision check"
+            alice.get_by_label("New issue title").fill(title)
+            alice.get_by_role("button", name="Create issue").click()
+            alice.get_by_role("link", name=title).click()
+            # Bob's project page was already open when Alice created the issue.
+            expect(bob.get_by_role("link", name=title)).to_be_visible(timeout=15000)
+            bob.get_by_role("link", name=title).click()
+            viewer.goto(alice.url)
+            expect(viewer.get_by_role("heading", name=title)).to_be_visible()
+            expect(viewer.get_by_role("button", name="Save issue")).to_have_count(0)
+
+            alice.get_by_label("Issue title").fill("Saved in Alice's session")
+            alice.get_by_label("Status", exact=True).select_option("closed")
+            alice.get_by_role("button", name="Save issue").click()
+            expect(alice.get_by_text("alice edited this issue")).to_be_visible()
+
+            bob.get_by_label("Issue title").fill("Bob's stale draft")
+            with bob.expect_response(lambda response: response.request.method == "POST"
+                                     and response.url.endswith("/_actions/tracker")) as pending:
+                bob.get_by_role("button", name="Save issue").click()
+            assert pending.value.status == 409
+            expect(bob.get_by_role("alert")).to_contain_text("Someone edited this issue")
+            expect(bob.get_by_role("heading", name="Saved in Alice's session")).to_be_visible()
+        finally:
+            browser.close()
+
+
 def check_logs(directory, secrets_to_omit):
     logs = [(directory / f"{service}.log").read_text() for service in ("type-o", "caddy")]
     for secret in secrets_to_omit:
@@ -231,10 +353,14 @@ def check_logs(directory, secrets_to_omit):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--tracker", action="store_true", help="Exercise the team tracker instead of Notebook")
+    parser.add_argument("--chromium", help="Optional Chromium executable for the tracker browser test")
     parser.add_argument("--authelia", default="authelia")
     parser.add_argument("--caddy", default="caddy")
     parser.add_argument("--type-o", default=str(ROOT / "type-o"))
     args = parser.parse_args()
+    if args.chromium and not args.tracker:
+        parser.error("--chromium requires --tracker")
 
     with tempfile.TemporaryDirectory(prefix="type-o-auth-") as temporary:
         directory = Path(temporary)
@@ -246,14 +372,18 @@ def main():
         app_origin = f"https://{APP_HOST}:{https_port}"
         auth_origin = f"https://{AUTH_HOST}:{https_port}"
         backend_origin = f"http://127.0.0.1:{backend_port}"
-        users = {name: secrets.token_urlsafe(24) for name in ("alice", "bob")}
+        names = ("alice", "bob", "viewer", "outsider") if args.tracker else ("alice", "bob")
+        users = {name: secrets.token_urlsafe(24) for name in names}
         configure_gateway(args.authelia, directory, users, auth_origin, app_origin, auth_port)
         configure_proxy(directory, auth_port, https_port)
-        run(args.type_o, "new", notebook, "app")
-        contract = notebook / "src/actions/notes/action_contract.blood"
-        contract.write_text(contract.read_text().replace("fragments: true,", "fragments: true,\n        authenticated: true,"))
+        run(args.type_o, "new", notebook, "tracker" if args.tracker else "app")
+        if not args.tracker:
+            contract = notebook / "src/actions/notes/action_contract.blood"
+            contract.write_text(contract.read_text().replace("fragments: true,", "fragments: true,\n        authenticated: true,"))
         (notebook / "site.url").write_text(app_origin + "\n")
         run(args.type_o, "migrate", notebook)
+        if args.tracker:
+            seed_tracker(notebook)
         run(args.type_o, "build", notebook)
         env = {
             **os.environ,
@@ -271,10 +401,21 @@ def main():
             stack.enter_context(process("authelia", [args.authelia, "--config", directory / "authelia.yml"], directory, env, auth_port))
             stack.enter_context(process("caddy", [args.caddy, "run", "--config", directory / "Caddyfile", "--adapter", "caddyfile"], directory, env, https_port))
             wait_for_tls(directory, app_origin, auth_origin)
-            check_sessions(directory, app_origin, auth_origin, backend_origin, users)
-        check_logs(directory, [*users.values(), env["TYPE_O_AUTH_KEY"], "private-header-marker",
-                               "private-query-marker", "Private note from alice", "Private note from bob"])
-    print("Passed Authelia sign-in, proxy header checks, per-user isolation, revocation, and log privacy.")
+            if args.tracker:
+                check_tracker_sessions(directory, app_origin, auth_origin, users)
+                if args.chromium:
+                    check_tracker_browser(args.chromium, app_origin, auth_origin, users)
+                    print("Passed browser sign-in, project refresh, viewer access, and edit conflicts.")
+            else:
+                check_sessions(directory, app_origin, auth_origin, backend_origin, users)
+        if not args.tracker:
+            check_logs(directory, [*users.values(), env["TYPE_O_AUTH_KEY"], "private-header-marker",
+                                   "private-query-marker", "Private note from alice", "Private note from bob"])
+    if args.tracker:
+        print("Passed tracker sign-in, project permissions, stale edits, search, and live list updates.")
+    else:
+        print("Passed Authelia sign-in, proxy header checks, per-user isolation, revocation, and log privacy.")
+
 
 
 if __name__ == "__main__":
