@@ -33,6 +33,16 @@ regressions.
   for denied writes.
 - [x] Generate private project attachments with bounded multipart uploads,
   authorized downloads, and durable cleanup on both database adapters.
+- [ ] Share Blood application modules across HTTP actions, background workers,
+  and tests so developers author each model, policy, and job payload once.
+  - [ ] Convert a generated project resource to shared definitions, including
+    the attachment cleanup payload.
+  - [ ] Verify that changing a shared type surfaces compiler errors at callers
+    that still use the old contract.
+  - [ ] Verify the generated resource from a fresh checkout through migrations,
+    HTTP request tests, and deployment on SQLite and PostgreSQL.
+  - [ ] Compare the equivalent Rails workflow by the code developers write and
+    the files they touch when changing a shared definition.
 
 ## Blood-native authoring
 
