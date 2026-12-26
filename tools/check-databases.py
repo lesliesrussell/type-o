@@ -3,7 +3,7 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from html import unescape
 import json
 import os
@@ -161,11 +161,8 @@ def check_backend(exe, directory, env, starter):
     print(f"{starter}: migrations, permissions, edits, pagination, DuckDB and Parquet passed", flush=True)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--type-o", type=Path, default=ROOT / "type-o")
-    args = parser.parse_args()
-    executable = args.type_o.resolve()
+@contextmanager
+def disposable_postgres():
     library = "libpq.5.dylib" if sys.platform == "darwin" else "libpq.so.5"
     with tempfile.TemporaryDirectory(prefix="type-o-databases-") as temporary, ExitStack() as processes:
         directory = Path(temporary)
@@ -180,6 +177,15 @@ def main():
         run("pg_ctl", "-w", "-D", cluster, "-l", directory / "postgres.log",
             "-o", f"-k '{directory}' -c listen_addresses=''", "start", env=env)
         processes.callback(run, "pg_ctl", "-w", "-D", cluster, "stop", "-m", "fast", env=env)
+        yield directory, env
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--type-o", type=Path, default=ROOT / "type-o")
+    args = parser.parse_args()
+    executable = args.type_o.resolve()
+    with disposable_postgres() as (directory, env):
         for starter in ("tracker", "tracker-postgres"):
             check_backend(executable, directory, env, starter)
 

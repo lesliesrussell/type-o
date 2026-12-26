@@ -69,7 +69,8 @@ the command stops.
 ```
 
 The generator creates a model, named routes, native create and edit forms,
-tests, and the paired migration. Run `type-o routes ./tracker` after building
+tests, and the paired migration. The collection shows 50 records per page
+within the current actor’s scope. Run `type-o routes ./tracker` after building
 to inspect the generated endpoints. Start with the [resource guide](https://lesliesrussell.github.io/type-o/start/#generate-a-resource)
 for the route, authentication settings, and backend requirements.
 
@@ -136,7 +137,7 @@ Parquet round-trip using disposable databases.
 python3 tools/check-databases.py
 ```
 
-## Map SQLite rows to Blood models
+## Map database rows to Blood models
 
 The SQLite and PostgreSQL starters include model helpers for typed inserts, lookups, and
 updates. Derive `std.Json` and `type_o_sqlite.Model` on a struct with an
@@ -144,7 +145,13 @@ updates. Derive `std.Json` and `type_o_sqlite.Model` on a struct with an
 `id` in the SQL migration. The tracker uses bound project and revision
 filters for issue edits and writes activity in the same transaction.
 Use `type_o_postgres.Model` with the PostgreSQL starter and an identity column in its migration. SQLite model writes require SQLite 3.35 or newer.
-[SQLite model guide](https://lesliesrussell.github.io/type-o/reference/#sqlite-models)
+Use `query_models` for typed predicates, ordering, and cursor pagination.
+Use `has_many` and `belongs_to` to batch integer relationship keys in one
+query per nonempty call. Apply the relevant owner or project scope with
+each query and relationship lookup. Run `python3 tools/check-models.py`
+with PostgreSQL tools on PATH to check parity against disposable databases.
+
+[Database model guide](https://lesliesrussell.github.io/type-o/reference/#sqlite-models)
 [SQLite RETURNING](https://sqlite.org/lang_returning.html)
 
 ## Build the framework fixture

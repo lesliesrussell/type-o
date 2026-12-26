@@ -158,6 +158,18 @@
         </tbody>
       </table></div>
       <p>Use bound <code>Value</code> parameters. Write SQLite placeholders as <code>?</code> or use sequential <code>$1</code>, <code>$2</code> for shared statements. PostgreSQL uses numbered placeholders. Model structs derive <code>std.Json</code> and the adapter’s <code>Model</code>, declare <code>id: i64</code>, and use matching column names with non-null <code>i64</code> or <code>str</code> values. Use <code>ModelFilter &#123; column, value &#125;</code> to apply an additional constraint such as project ID or revision.</p>
+      <h3 id="model-queries">Model queries and relationships</h3>
+      <div class="api-table"><table>
+        <thead><tr><th scope="col">Operation</th><th scope="col">Behavior</th></tr></thead>
+        <tbody>
+          <tr><td><code>query_models(db, table, model, options = ModelQuery &#123;&#125;)</code></td><td>Return a <code>ModelPage&lt;T&gt;</code> with <code>rows</code> and an optional <code>next</code> cursor.</td></tr>
+          <tr><td><code>has_many(db, table, model, foreign_key, parent_ids, filters = [])</code></td><td>Return a <code>ModelGroup&lt;T&gt;</code> for each distinct key. Its <code>rows</code> are ordered by ID and may be empty.</td></tr>
+          <tr><td><code>belongs_to(db, table, model, foreign_ids, filters = [])</code></td><td>Look up target records by ID. Each <code>ModelParent&lt;T&gt;</code> holds a <code>key</code> and an optional <code>row</code>. The model also implements <code>std.Clone</code>, which Blood supplies for ordinary non-linear structs.</td></tr>
+        </tbody>
+      </table></div>
+      <p><code>ModelPredicate</code> takes a column, a <code>ModelKey</code> of <code>.Integer</code> or <code>.Text</code>, and an optional comparison. Predicates combine with AND. Comparisons include <code>.Equal</code> (default), <code>.Greater</code>, <code>.Less</code>, <code>.AtLeast</code>, <code>.AtMost</code>, and <code>.Contains</code>. Contains matches literal, case-sensitive text. The adapter checks column names and value types against the model and binds each value.</p>
+      <p><code>ModelQuery</code> defaults to ascending ID order and 50 rows. Set <code>order</code> with <code>ModelOrder</code> and <code>limit</code> to a value from 1 to 250. The ID breaks ordering ties in the same direction. Pass <code>next</code> as <code>after</code> with the same filters and order to fetch the next page.</p>
+      <p>Each relationship call issues one SELECT for a nonempty batch and returns distinct keys in first-seen order. Relationships use integer keys, accept up to 250 input keys, and fail if the scoped batch exceeds 10,000 rows. Pass owner or project filters explicitly to enforce the same access scope on related records.</p>
       <p><a href="../reference/#sqlite-models">Model example</a> · <a href="../deploy/#duckdb-reports">DuckDB reporting</a></p>
     </section>
 

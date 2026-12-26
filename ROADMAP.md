@@ -14,8 +14,9 @@ regressions.
   reversible migration on either database.
 - [x] Generate a resource from field declarations with a Blood model, named
   routes, native forms, validation, and tests.
-- [ ] Provide reusable model queries, relationships, validation, and
-  transaction boundaries across the supported database adapters.
+- [x] Share scoped model queries, cursor pagination, and batched relationships
+  across SQLite and PostgreSQL. Use cursor pagination in generated resources.
+- [ ] Provide reusable model validation and transaction boundaries.
 - [ ] Document request-level tests, application configuration, and deploy and
   recovery workflows for generated applications.
 

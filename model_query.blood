@@ -1,0 +1,222 @@
+namespace type_o
+
+const MODEL_QUERY_SOURCE: str = r##"namespace type_o_sqlite
+
+@derive(std.Json)
+pub enum ModelKey {
+    Integer { value: i64 },
+    Text { value: str },
+}
+
+pub enum ModelComparison {
+    Equal,
+    Greater,
+    Less,
+    AtLeast,
+    AtMost,
+    Contains,
+}
+
+pub struct ModelPredicate {
+    column: str,
+    comparison: ModelComparison = .Equal,
+    value: ModelKey,
+}
+
+@derive(std.Json)
+pub struct ModelOrder {
+    column: str = "id",
+    descending: bool = false,
+}
+
+@derive(std.Json)
+pub struct ModelCursor {
+    order: ModelOrder,
+    key: ModelKey,
+    id: i64,
+}
+
+pub struct ModelQuery {
+    filters: Vec<ModelPredicate> = [],
+    order: ModelOrder = ModelOrder {},
+    after: Option<ModelCursor> = .None,
+    limit: u64 = 50,
+}
+
+pub struct ModelPage<T> {
+    rows: Vec<T>,
+    next: Option<ModelCursor>,
+}
+
+pub struct ModelGroup<T> {
+    key: i64,
+    rows: Vec<T>,
+}
+
+pub struct ModelParent<T> {
+    key: i64,
+    row: Option<T>,
+}
+
+const MODEL_PAGE_LIMIT: u64 = 250
+const MODEL_RELATION_KEY_LIMIT: u64 = 250
+const MODEL_RELATION_ROW_LIMIT: u64 = 10000
+
+fn model_column_index(columns: Vec<type_o_model.ModelColumn>, name: str) -> u64 fails { Error } {
+    for index in 0..columns.len() {
+        if columns[index].name == name { return index }
+    }
+    fail Error { operation: "unknown model query column", code: MISMATCH }
+}
+
+fn ordered_column(column: type_o_model.ModelColumn) -> str fails { Error } {
+    let name = identifier(column.name)?
+    if column.kind == "integer" { return name }
+    let collation = if POSTGRES_MODEL { "\"C\"" } else { "BINARY" }
+    "$name COLLATE $collation"
+}
+
+fn query_value(column: type_o_model.ModelColumn, key: ModelKey) -> Value fails { Error } {
+    if key is .Integer { value } && column.kind == "integer" { return .Integer { value } }
+    if key is .Text { value } && column.kind == "text" { return .Text { value: value.clone() } }
+    fail Error { operation: "model query value does not match column type", code: MISMATCH }
+}
+
+fn query_predicates(columns: Vec<type_o_model.ModelColumn>, filters: Vec<ModelPredicate>, mut values: Vec<Value>) -> str fails { Error } {
+    let sql = " WHERE 1 = 1"
+    for filter in filters {
+        let index = model_column_index(columns, filter.column)?
+        let field = columns[index]
+        let column = ordered_column(field)?
+        values.push(query_value(field, filter.value)?)
+        let parameter = placeholder(values.len())
+        if filter.comparison is .Contains {
+            if field.kind != "text" {
+                fail Error { operation: "contains requires a text column", code: MISMATCH }
+            }
+            let search = if POSTGRES_MODEL { "strpos" } else { "instr" }
+            sql.push(" AND $search($column, $parameter) > 0")
+        } else {
+            let operator = match filter.comparison {
+                .Greater => ">",
+                .Less => "<",
+                .AtLeast => ">=",
+                .AtMost => "<=",
+                _ => "=",
+            }
+            sql.push(" AND $column $operator $parameter")
+        }
+    }
+    sql
+}
+
+fn cursor_condition(order: ModelOrder, column: type_o_model.ModelColumn, cursor: ModelCursor, mut values: Vec<Value>) -> str fails { Error } {
+    if order.column != cursor.order.column || order.descending != cursor.order.descending {
+        fail Error { operation: "model cursor does not match query order", code: MISMATCH }
+    }
+    let operator = if order.descending { "<" } else { ">" }
+    let ordered = ordered_column(column)?
+    let id = identifier("id")?
+    if order.column == "id" {
+        if !(cursor.key is .Integer { value } && value == cursor.id) {
+            fail Error { operation: "invalid model id cursor", code: MISMATCH }
+        }
+        values.push(.Integer { value: cursor.id })
+        let parameter = placeholder(values.len())
+        return " AND $id $operator $parameter"
+    }
+    values.push(query_value(column, cursor.key)?)
+    let primary = placeholder(values.len())
+    values.push(.Integer { value: cursor.id })
+    let secondary = placeholder(values.len())
+    " AND ($ordered, $id) $operator ($primary, $secondary)"
+}
+
+pub fn query_models<T: Model + std.Json>(db: Connection, table: str, model: T, options: ModelQuery = ModelQuery {}) -> ModelPage<T> needs { Native } fails { Error } {
+    if options.limit == 0 || options.limit > MODEL_PAGE_LIMIT {
+        fail Error { operation: "model page size must be between 1 and 250", code: MISMATCH }
+    }
+    let columns = columns_for(model)?
+    let table_name = identifier(table)?
+    let fields = selection(columns)?
+    let index = model_column_index(columns, options.order.column)?
+    let ordered = ordered_column(columns[index])?
+    let id = identifier("id")?
+    let values: Vec<Value> = []
+    let clause = query_predicates(columns, options.filters, mut values)?
+    if options.after is .Some(cursor) {
+        clause.push(cursor_condition(options.order, columns[index], cursor, mut values)?)
+    }
+    let direction = if options.order.descending { "DESC" } else { "ASC" }
+    let sort = if options.order.column == "id" { "$id $direction" } else { "$ordered $direction, $id $direction" }
+    let limit = options.limit + 1
+    let rows = query(db, "SELECT $fields FROM $table_name$clause ORDER BY $sort LIMIT $limit", values)?
+    let records: Vec<T> = []
+    for position in 0..std.num.min(rows.len(), options.limit) {
+        records.push(read_model<T>(rows[position], columns)?)
+    }
+    let next: Option<ModelCursor> = .None
+    if rows.len() > options.limit {
+        let row = rows[options.limit - 1]
+        let key: ModelKey = if columns[index].kind == "integer" {
+            .Integer { value: integer(row, index)? }
+        } else {
+            .Text { value: text(row, index)? }
+        }
+        let id_index = model_column_index(columns, "id")?
+        next = .Some(ModelCursor { order: options.order.clone(), key, id: integer(row, id_index)? })
+    }
+    ModelPage<T> { rows: records, next }
+}
+
+pub fn has_many<T: Model + std.Json>(db: Connection, table: str, model: T, foreign_key: str, parent_ids: Vec<i64>, filters: Vec<ModelPredicate> = []) -> Vec<ModelGroup<T>> needs { Native } fails { Error } {
+    if parent_ids.len() > MODEL_RELATION_KEY_LIMIT {
+        fail Error { operation: "model relationship accepts at most 250 keys", code: MISMATCH }
+    }
+    let columns = columns_for(model)?
+    let key_index = model_column_index(columns, foreign_key)?
+    if columns[key_index].kind != "integer" {
+        fail Error { operation: "model relationships require an integer key column", code: MISMATCH }
+    }
+    let table_name = identifier(table)?
+    let fields = selection(columns)?
+    let key = identifier(foreign_key)?
+    let id = identifier("id")?
+    let indexes: Map<i64, u64> = Map.new()
+    let groups: Vec<ModelGroup<T>> = []
+    let values: Vec<Value> = []
+    let clause = query_predicates(columns, filters, mut values)?
+    let parameters = ""
+    for parent in parent_ids {
+        if indexes.get_cloned(parent).is_some() { continue }
+        indexes.insert(parent, groups.len())
+        groups.push(ModelGroup<T> { key: parent, rows: [] })
+        values.push(.Integer { value: parent })
+        if !parameters.is_empty() { parameters.push(", ") }
+        parameters.push(placeholder(values.len()))
+    }
+    if groups.is_empty() { return groups }
+    let limit = MODEL_RELATION_ROW_LIMIT + 1
+    let rows = query(db, "SELECT $fields FROM $table_name$clause AND $key IN ($parameters) ORDER BY $key, $id LIMIT $limit", values)?
+    if rows.len() > MODEL_RELATION_ROW_LIMIT {
+        fail Error { operation: "model relationship exceeds 10000 rows", code: MISMATCH }
+    }
+    for row in rows {
+        let parent = integer(row, key_index)?
+        let .Some(index) = indexes.get_cloned(parent) else {
+            fail Error { operation: "unexpected model relationship key", code: MISMATCH }
+        }
+        groups[index].rows.push(read_model<T>(row, columns)?)
+    }
+    groups
+}
+
+pub fn belongs_to<T: Model + std.Json + std.Clone>(db: Connection, table: str, model: T, foreign_ids: Vec<i64>, filters: Vec<ModelPredicate> = []) -> Vec<ModelParent<T>> needs { Native } fails { Error } {
+    let parents: Vec<ModelParent<T>> = []
+    for group in has_many(db, table, model, "id", foreign_ids, filters)? {
+        let row: Option<T> = if group.rows.is_empty() { .None } else { .Some(group.rows[0].clone()) }
+        parents.push(ModelParent<T> { key: group.key, row })
+    }
+    parents
+}
+"##
