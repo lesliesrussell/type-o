@@ -154,8 +154,12 @@ fn generate_resource(args: Vec<str>) -> str needs { std.sys.Fs } fails { BuildEr
     std.sys.write_text(std.path.join(action, "package.blood"), package)?
     let migration_name = "create_$name"
     let down = "DROP TABLE typeo_audit_$name;\nDROP TABLE type_o_$name;\n"
+    let suite = write_resource_request_test(site, slug, name, fields)?
+    errdefer {
+        try { std.sys.Fs.remove_tree(suite)? } catch { std.sys.IoError { .. } => {} }
+    }
     let migration_paths = write_generated_migration(site, migration_name, sources.migration, .Some(down))?
-    "$action\n$migration_paths"
+    "$action\n$migration_paths\n$suite"
 }
 
 const RESOURCE_CONTRACT: str = r#"namespace type_o_action

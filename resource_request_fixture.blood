@@ -1,0 +1,85 @@
+namespace type_o
+
+fn write_resource_request_test(site: str, slug: str, name: str, fields: Vec<GeneratedField>) -> str needs { std.sys.Fs } fails { BuildError, std.sys.IoError } {
+    let root = std.path.join(site, REQUEST_TEST_DIR)
+    let suite = std.path.join(root, slug)
+    if std.sys.Fs.exists(suite)? {
+        fail BuildError { path: suite.clone(), message: "A request test package already exists for this resource" }
+    }
+    std.sys.Fs.make_dir_all(root)?
+    std.sys.Fs.create_dir_mode(suite, 493u32)?
+    errdefer {
+        try { std.sys.Fs.remove_tree(suite)? } catch { std.sys.IoError { .. } => {} }
+    }
+    let body = ""
+    for field in fields {
+        let key = field.input.clone()
+        let initial = if field.numeric { "7" } else { "Original & <entry>" }
+        body.push("        type_o_request.Field { name: \"$key\", value: \"$initial\" },\n")
+    }
+    let first = fields[0]
+    let draft = if first.numeric { "bad" } else { "   " }
+    let changed = if first.numeric { "8" } else { "Edited" }
+    let message = if first.numeric { "Enter an integer." } else { "Enter a value." }
+    let field = first.name.clone()
+    let source = RESOURCE_REQUEST_TEST.replace("__SLUG__", slug).replace("__FIELDS__", body)
+        .replace("__RECORD_TABLE__", "type_o_$name").replace("__AUDIT_TABLE__", "typeo_audit_$name")
+        .replace("__FIELD__", field).replace("__INVALID__", draft).replace("__CHANGED__", changed).replace("__MESSAGE__", message)
+    std.sys.write_text(std.path.join(suite, "package.blood"), "Package { name: \"request_$name\" }\n")?
+    std.sys.write_text(std.path.join(suite, "request_sdk.blood"), REQUEST_TEST_SDK)?
+    std.sys.write_text(std.path.join(suite, "route_sdk.blood"), ROUTE_SDK)?
+    std.sys.write_text(std.path.join(suite, "resource_test.blood"), source)?
+    suite
+}
+
+const RESOURCE_REQUEST_TEST: str = r##"namespace resource_request
+
+test "resource serves requests, validates drafts, locks edits, and rolls back audit failures" {
+    provide { std.sys.Host } {
+        let client = type_o_request.Client { actor: "type-o-test" }
+        let list = type_o_request.route("__SLUG__-list")?
+        assert type_o_request.get(client, list)?.status == 200
+        let endpoint = "/_actions/__SLUG__"
+        let fields: Vec<type_o_request.Field> = [
+__FIELDS__
+        ]
+        let created = type_o_request.post(client, endpoint, fields)?
+        assert created.status == 303
+        let .Some(location) = type_o_request.header(created, "location") else { assert false; return }
+        assert location.starts_with(list) && location.ends_with("/") && location.len() > list.len() + 1
+        let id = std.num.parse_u64(location[list.len()..location.len() - 1])?
+        let detail = type_o_request.route("__SLUG__-detail", [type_o_routes.Value { name: "id", value: "$id" }])?
+        assert detail == location && type_o_request.get(client, detail)?.status == 200
+        let anonymous = type_o_request.get(type_o_request.Client {}, detail)?
+        if anonymous.status == 401 {
+            assert type_o_request.get(type_o_request.Client { actor: "other-test-actor" }, detail)?.status == 404
+        } else {
+            assert anonymous.status == 200
+        }
+        let state = "SELECT revision, \"__FIELD__\" FROM __RECORD_TABLE__ WHERE id = $id"
+        let audit = "SELECT event FROM __AUDIT_TABLE__ WHERE record_id = $id ORDER BY revision"
+        let initial = type_o_request.sql(state)?
+        assert initial.starts_with("1|") && type_o_request.sql(audit)? == "created"
+
+        fields.push(type_o_request.Field { name: "record", value: "$id" })
+        fields.push(type_o_request.Field { name: "revision", value: "1" })
+        fields[0].value = "__INVALID__"
+        let invalid = type_o_request.post(client, endpoint, fields)?
+        assert invalid.status == 422 && invalid.body.contains("__MESSAGE__")
+        assert invalid.body.contains("value=\"__INVALID__\"") && invalid.body.contains("aria-describedby=\"field1-error\"")
+        assert type_o_request.sql(state)? == initial && type_o_request.sql(audit)? == "created"
+
+        fields[0].value = "__CHANGED__"
+        let _ = type_o_request.sql("INSERT INTO __AUDIT_TABLE__ (record_id, revision, actor, event) VALUES ($id, 2, '', 'blocked')")?
+        assert type_o_request.post(client, endpoint, fields)?.status == 500
+        assert type_o_request.sql(state)? == initial && type_o_request.sql(audit)? == "created\nblocked"
+        let _ = type_o_request.sql("DELETE FROM __AUDIT_TABLE__ WHERE record_id = $id AND revision = 2")?
+
+        let edited = type_o_request.post(client, endpoint, fields)?
+        assert edited.status == 303 && type_o_request.header(edited, "location") == .Some(detail)
+        assert type_o_request.post(client, endpoint, fields)?.status == 409
+        assert type_o_request.sql(state)? == "2|__CHANGED__"
+        assert type_o_request.sql(audit)? == "created\nedited"
+    }
+}
+"##

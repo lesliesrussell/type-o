@@ -1,0 +1,141 @@
+namespace type_o
+
+const REQUEST_TEST_SDK: str = r##"namespace type_o_request
+
+pub struct Error {
+    message: str,
+}
+
+pub struct Client {
+    actor: str = "",
+}
+
+pub struct Field {
+    name: str,
+    value: str,
+}
+
+pub struct Response {
+    status: u64,
+    body: str,
+    headers: str,
+}
+
+pub fn header(response: Response, name: str) -> Option<str> {
+    let wanted = std.text.ascii_lower_str(name)
+    for line in response.headers.split("\r\n") {
+        let colon = line.find(":") ?? line.len()
+        if colon < line.len() && std.text.ascii_lower_str(line[0..colon].clone()) == wanted {
+            return .Some(line[colon + 1..line.len()].trim())
+        }
+    }
+    .None
+}
+
+fn workspace() -> str needs { std.sys.Env } fails { Error } {
+    let site = std.sys.Env.var("TYPE_O_TEST_SITE") ?? ""
+    if !site.starts_with("/tmp/type-o-requests-") || !site.ends_with("/app") {
+        fail Error { message: "Run this suite with type-o test" }
+    }
+    site
+}
+
+pub fn route(name: str, values: Vec<type_o_routes.Value> = []) -> str needs { std.sys.Env, std.sys.Fs } fails { Error, std.sys.IoError, type_o_routes.Error } {
+    let site = workspace()?
+    let file = std.path.join(std.path.parent(site) ?? ".", "routes.json")
+    let routes = try { std.json.decode<Vec<type_o_routes.Route>>(std.sys.Fs.read_text(file)?)? } catch {
+        std.Malformed { .. } | std.json.Bad { .. } => fail Error { message: "Invalid request test route inventory" },
+        _ => ?,
+    }
+    type_o_routes.url(routes, name, values)?
+}
+
+fn run(command: std.sys.Command) -> str needs { std.sys.Process } fails { Error, std.sys.IoError } {
+    try { std.sys.Process.run(command)?.stdout.clone() } catch {
+        std.sys.Nonzero { output } => fail Error { message: output.stderr.clone() },
+        _ => ?,
+    }
+}
+
+fn form_body(fields: Vec<Field>) -> str {
+    let body = ""
+    for field in fields {
+        if !body.is_empty() { body.push("&") }
+        std.enc.push_percent(mut body, field.name, .Component)
+        body.push("=")
+        std.enc.push_percent(mut body, field.value, .Component)
+    }
+    body
+}
+
+fn send(client: Client, path: str, post: bool, fields: Vec<Field>) -> Response needs { std.sys.Env, std.sys.Process } fails { Error, std.sys.IoError } {
+    let _ = workspace()?
+    let local = std.sys.Env.var("TYPE_O_TEST_URL") ?? ""
+    let prefix = "http://127.0.0.1:"
+    if !local.starts_with(prefix) || !path.starts_with("/") || path.starts_with("//") {
+        fail Error { message: "Expected a loopback server and an application path" }
+    }
+    let port = std.num.parse_u64(local[prefix.len()..local.len()]) ?? 0
+    if port == 0 || port > 65535 || path.contains("\r") || path.contains("\n") ||
+        client.actor.contains("\r") || client.actor.contains("\n") {
+        fail Error { message: "Invalid request test address, path, or actor" }
+    }
+    let command = std.sys.command("curl")
+    command.timeout_ns = 6000000000
+    command.args = ["--disable", "--silent", "--show-error", "--noproxy", "*", "--globoff",
+                    "--http1.1", "--max-time", "5", "--include"]
+    if !client.actor.is_empty() {
+        let key = std.sys.Env.var("TYPE_O_AUTH_KEY") ?? ""
+        command.args.push("--header")
+        command.args.push("X-Type-O-Actor: ${client.actor}")
+        command.args.push("--header")
+        command.args.push("X-Type-O-Proxy-Key: $key")
+    }
+    if post {
+        let origin = std.sys.Env.var("TYPE_O_TEST_ORIGIN") ?? ""
+        command.args.push("--header")
+        command.args.push("Origin: $origin")
+        command.args.push("--data-raw")
+        command.args.push(form_body(fields))
+    }
+    command.args.push("--")
+    command.args.push("$local$path")
+    let raw = run(command)?
+    let boundary = raw.find("\r\n\r\n") ?? raw.len()
+    if boundary == raw.len() || !raw.starts_with("HTTP/1.1 ") {
+        fail Error { message: "Invalid HTTP response from the test server" }
+    }
+    let head = raw[0..boundary].clone()
+    let status = if head.len() >= 12 { std.num.parse_u64(head[9..12]) ?? 0 } else { 0 }
+    if status < 100 || status >= 600 { fail Error { message: "Invalid HTTP response status" } }
+    Response { status, headers: head, body: raw[boundary + 4..raw.len()].clone() }
+}
+
+pub fn get(client: Client, path: str) -> Response needs { std.sys.Env, std.sys.Process } fails { Error, std.sys.IoError } {
+    send(client, path, false, [])?
+}
+
+pub fn post(client: Client, path: str, fields: Vec<Field>) -> Response needs { std.sys.Env, std.sys.Process } fails { Error, std.sys.IoError } {
+    send(client, path, true, fields)?
+}
+
+pub fn sql(statement: str) -> str needs { std.sys.Env, std.sys.Process } fails { Error, std.sys.IoError } {
+    let site = workspace()?
+    let database = std.sys.Env.var("TYPE_O_TEST_DATABASE") ?? ""
+    let command = if database == "postgres" {
+        let socket = std.path.parent(site) ?? ""
+        let pg = std.sys.command("psql")
+        pg.args = ["-X", "-w", "-qAt", "-v", "ON_ERROR_STOP=1", "-h", socket,
+                   "-p", "5432", "-U", "type_o_test", "-d", "postgres", "-c", statement.clone()]
+        pg
+    } else if database == "sqlite" {
+        let sqlite = std.sys.command("sqlite3")
+        sqlite.args = ["-batch", "-bail", "-init", "/dev/null", "-cmd", ".timeout 5000", std.path.join(site, ".type-o-data/app.sqlite3"), statement.clone()]
+        sqlite
+    } else {
+        fail Error { message: "Request test database is unavailable" }
+    }
+    command.timeout_ns = 6000000000
+    run(command)?.trim()
+}
+"##

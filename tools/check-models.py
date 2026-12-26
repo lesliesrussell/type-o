@@ -101,7 +101,20 @@ def check_models(exe, directory, env, backend):
     main.write_text(source.replace(hook,
         f'                type_o_{backend}.execute(connection, "UPDATE resource_totals SET writes = writes + 1")?\n'
         + hook))
-    assert "passed" in run(exe, "test", site, env=env)
+    migrations = site / ("migrations/postgres" if postgres else "migrations")
+    up = migrations / "001_create_entries.sql"
+    down = migrations / "down/001_create_entries.sql"
+    up.write_text(up.read_text() + "CREATE TABLE resource_totals(writes INTEGER NOT NULL);\n"
+                  "INSERT INTO resource_totals VALUES (0);\n")
+    down.write_text("DROP TABLE resource_totals;\n" + down.read_text())
+    declaration = action / "action_contract.blood"
+    public_contract = declaration.read_text()
+    declaration.write_text(public_contract.replace("authenticated: false", "authenticated: true"))
+    assert "1 request test(s) passed" in run(exe, "test", site, env=env)
+    assert not (site / "dist").exists() and not (site / ".type-o-data").exists()
+    if postgres:
+        assert run("psql", "-qAtc", "SELECT to_regclass('type_o_entries') IS NULL", env=env).strip() == "t"
+    declaration.write_text(public_contract)
 
     run(exe, "migrate", site, env=env)
     seed = """
@@ -111,8 +124,6 @@ def check_models(exe, directory, env, backend):
         INSERT INTO type_o_entries(id, owner, revision, title, points)
         SELECT n, '', 1, 'Visible ' || CAST(n AS TEXT), 0 FROM numbers;
         INSERT INTO type_o_entries(id, owner, revision, title, points) VALUES (52, 'other', 1, 'Hidden entry', 0);
-        CREATE TABLE resource_totals(writes INTEGER NOT NULL);
-        INSERT INTO resource_totals VALUES (0);
     """
     def sql(statement):
         if postgres:

@@ -19,8 +19,11 @@ regressions.
 - [x] Share model validation and transactional writes across both adapters.
   Generated create and edit actions return field errors, check revisions,
   and commit the record and its audit entry together.
-- [ ] Document request-level tests, application configuration, and deploy and
-  recovery workflows for generated applications.
+- [x] Run Blood request tests through real HTTP routes and disposable SQLite
+  and PostgreSQL databases. Generate coverage for validation, revision
+  conflicts, and rollback.
+- [ ] Document application configuration and deploy and recovery workflows
+  for generated applications.
 
 ## Blood-native authoring
 

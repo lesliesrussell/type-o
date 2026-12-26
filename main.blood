@@ -9,7 +9,8 @@ Usage
   type-o build [site-directory]                Generate HTML and Wasm in dist/
   type-o routes [site-directory] [--json]     List compiled pages and actions
   type-o routes --sdk                         Print the Blood named-route helper
-  type-o test [site-directory]                 Run the site’s Blood action tests
+  type-o test --sdk                           Print the Blood request test helper
+  type-o test [site-directory]                 Run Blood action and HTTP request tests
   type-o report [site-directory]              Analyze tracker activity with DuckDB
   type-o generate migration <name> [site-directory] [--reversible]
   type-o generate resource <name> <field:type>... [--site <directory>]
@@ -31,6 +32,11 @@ pub fn main() -> u8 {
         let args = std.os.args()
         if args.len() == 2 && args[0] == "routes" && args[1] == "--sdk" {
             return try { std.sys.Stdio.write_out(ROUTE_SDK)?; 0 } catch {
+                std.sys.IoError { .. } => 1
+            }
+        }
+        if args.len() == 2 && args[0] == "test" && args[1] == "--sdk" {
+            return try { std.sys.Stdio.write_out(REQUEST_TEST_SDK)?; 0 } catch {
                 std.sys.IoError { .. } => 1
             }
         }
@@ -115,6 +121,8 @@ pub fn main() -> u8 {
             if command == "test" {
                 let tested = test_actions(site)?
                 std.sys.Stdio.write_out("Tested $tested action package(s).\n")?
+                let suites = test_requests(site)?
+                if suites > 0 { std.sys.Stdio.write_out("Tested $suites request package(s).\n")? }
                 return 0
             }
             let postgres_configured = !(std.sys.Env.var("PGDATABASE") ?? "").is_empty()

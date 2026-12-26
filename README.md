@@ -76,6 +76,22 @@ the same transaction. Run `type-o routes ./tracker` after building
 to inspect the generated endpoints. Start with the [resource guide](https://lesliesrussell.github.io/type-o/start/#generate-a-resource)
 for the route, authentication settings, and backend requirements.
 
+## Test an application over HTTP
+
+Run `./type-o test ./tracker` to run its Blood action tests and the request
+packages under `tests/requests/`. The resource generator includes a request
+package that covers create, validation, stale edits, and rollback after an
+audit write fails.
+
+Each request package gets a temporary application build, a freshly migrated
+database, and a loopback server. Request tests use `curl` and the selected
+database tools on macOS or Linux. SQLite uses `sqlite3`. PostgreSQL uses
+`initdb`, `pg_ctl`, `psql`, and libpq located through `pg_config` or
+`TYPE_O_LIBPQ`. The PostgreSQL test cluster uses a private Unix socket.
+
+See the [request testing guide](https://lesliesrussell.github.io/type-o/reference/#request-tests)
+for the Blood client and fixture helpers.
+
 ## Inspect the compiled routes
 
 Run `./type-o routes my-site` after building. It lists canonical HTML pages,

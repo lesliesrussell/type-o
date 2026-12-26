@@ -36,6 +36,22 @@ const title = "Trail notes"
   <p>Store entries under <code>src/content/&lt;collection&gt;/</code>. Optional JSON frontmatter supplies a title, date, summary, and tags. Entries are date-sorted, with ten per page. Put a custom index at <code>src/collections/&lt;collection&gt;.typo</code>. Set <code>site.url</code> to your public origin to produce an RSS feed.</p>
   <h2>Assets</h2>
   <p>Files in <code>public/</code> are copied into the build. List files in <code>assets.json</code> for fingerprinted URLs and optional responsive image widths. Resizing uses <code>sips</code> on macOS or ImageMagick elsewhere. Scaffolded projects include a responsive image component and support local fonts through CSS.</p>
+  <h2 id="request-tests">HTTP request tests</h2>
+  <p>Generate a resource for a working suite, or put a Blood package in <code>tests/requests/&lt;suite&gt;/</code> with a <code>package.blood</code> such as <code>Package &#123; name: "tasks_requests" &#125;</code> and copy in the two SDK files. Run <code>type-o test &lt;site&gt;</code> from the command line.</p>
+  <pre><code>type-o test --sdk &gt; tests/requests/tasks/request_sdk.blood
+type-o routes --sdk &gt; tests/requests/tasks/route_sdk.blood</code></pre>
+  <pre><code>test "actor can open a named page" &#123;
+    provide &#123; std.sys.Host &#125; &#123;
+        let path = type_o_request.route("tasks-list")?
+        let client = type_o_request.Client &#123; actor: "alice" &#125;
+        let response = type_o_request.get(client, path)?
+        assert response.status == 200
+    &#125;
+&#125;</code></pre>
+  <p>Each request package shares one fresh database across its tests. Keep dependent requests in one test or use a separate package for a fresh database. The runner copies <code>src/</code>, <code>public/</code>, migrations, and <code>site.url</code> when present. It builds the copy, applies migrations, and starts a server on an ephemeral loopback port. The original database and build output are outside the request workspace.</p>
+  <p>Request tests run on macOS and Linux with <code>curl</code> and the selected database tools on PATH. SQLite requires <code>sqlite3</code>. PostgreSQL requires <code>initdb</code>, <code>pg_ctl</code>, <code>psql</code>, and libpq located through <code>pg_config</code> or <code>TYPE_O_LIBPQ</code>. A PostgreSQL suite starts a private Unix-socket cluster without using the ambient PostgreSQL connection settings.</p>
+  <p>Submit form fields with <code>type_o_request.post</code> and check the status, body, or Location header. Use <code>type_o_request.sql</code> to create test fixtures or verify stored state. The generated suite blocks the next audit insert and checks that the attempted edit rolls back. For an authenticated action, setting <code>Client.actor</code> exercises the normal trusted identity headers on the test server.</p>
+  <p><a href="../api/#request-testing">Request testing API</a></p>
   <h2 id="sqlite-models">Database models</h2>
   <p>The Notebook and SQLite tracker starters include <code>type_o_sqlite.Model</code>. Derive it alongside <code>std.Json</code> to map a Blood struct to a SQLite table. In your SQL migration, declare <code>id INTEGER PRIMARY KEY</code> and name the other columns after the struct fields. Models support <code>i64</code> and <code>str</code> fields with non-null SQLite values.</p>
   <pre><code>@derive(std.Json, type_o_sqlite.Model)

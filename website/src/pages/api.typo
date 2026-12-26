@@ -9,6 +9,7 @@ const root = "../"
       <a href="#cli">CLI</a>
       <a href="#templates">Templates</a>
       <a href="#actions">Routes and actions</a>
+      <a href="#request-testing">Request testing</a>
       <a href="#browser">Browser bindings</a>
       <a href="#database">Database API</a>
       <a href="#deployment">Service configuration</a>
@@ -29,7 +30,8 @@ const root = "../"
           <tr><td><code>check [site]</code></td><td>Check local links and assets in the generated site.</td></tr>
           <tr><td><code>routes [site] [--json]</code></td><td>List canonical HTML pages, GET and HEAD action routes, and POST handlers from an existing build. Includes action execution mode, authentication, and shadowed static pages.</td></tr>
           <tr><td><code>routes --sdk</code></td><td>Print the standalone Blood module for generating named URLs.</td></tr>
-          <tr><td><code>test [site]</code></td><td>Run the Blood tests in the site’s native action packages.</td></tr>
+          <tr><td><code>test [site]</code></td><td>Run the site’s Blood action tests and isolated HTTP request packages.</td></tr>
+          <tr><td><code>test --sdk</code></td><td>Print the Blood request helper. Use <code>routes --sdk</code> for its named-route dependency.</td></tr>
           <tr><td><code>dev [site] [port]</code></td><td>Apply migrations, build, and rebuild when watched files change on a request.</td></tr>
           <tr><td><code>preview [site] [port]</code></td><td>Serve the existing build for local inspection.</td></tr>
           <tr><td><code>serve [site] [port]</code></td><td>Run a built app with its configured public origin and optional identity proxy.</td></tr>
@@ -100,6 +102,23 @@ const root = "../"
         </tbody>
       </table></div>
       <p>Return full HTML for a normal navigation or form submission. If your app serves a protected route, use <code>actor</code> for application permissions.</p>
+    </section>
+
+    <section id="request-testing">
+      <h2>Request testing</h2>
+      <p>Place each request package in <code>tests/requests/&lt;suite&gt;/</code>. The runner starts one fresh application and database per package. Use <code>provide &#123; std.sys.Host &#125;</code> in Blood tests that call the SDK.</p>
+      <div class="api-table"><table>
+        <thead><tr><th scope="col">Operation</th><th scope="col">Behavior</th></tr></thead>
+        <tbody>
+          <tr><td><code>route(name, values = [])</code></td><td>Resolve a compiled named route with optional <code>type_o_routes.Value</code> parameters.</td></tr>
+          <tr><td><code>get(client, path)</code></td><td>Send a GET to a path on the local test server.</td></tr>
+          <tr><td><code>post(client, path, fields)</code></td><td>Send form-encoded <code>Field</code> values with the test origin. Fields have a <code>name</code> and <code>value</code>.</td></tr>
+          <tr><td><code>header(response, name)</code></td><td>Read a response header case-insensitively as <code>Option&lt;str&gt;</code>.</td></tr>
+          <tr><td><code>sql(statement)</code></td><td>Run fixture SQL against the disposable database. Return query rows as newline-separated text with pipe-separated columns.</td></tr>
+        </tbody>
+      </table></div>
+      <p><code>Client.actor</code> defaults to an anonymous request. A nonempty actor supplies test identity for authenticated actions. <code>Response</code> exposes <code>status</code>, <code>headers</code>, and <code>body</code>. Requests return error statuses and redirects as received, so tests can inspect them directly.</p>
+      <p><a href="../reference/#request-tests">Request testing guide</a></p>
     </section>
 
     <section id="browser">

@@ -25,7 +25,8 @@ fn sql_text(value: str) -> str {
 
 fn sqlite(database: str, sql: str, readonly: bool = false) -> str needs { std.sys.Process } fails { BuildError, std.sys.IoError } {
     let command = std.sys.command("sqlite3")
-    command.args = ["-batch", "-bail", "-cmd", ".timeout 5000"]
+    let no_init = if std.os.target() is .Windows { "NUL" } else { "/dev/null" }
+    command.args = ["-batch", "-bail", "-init", no_init, "-cmd", ".timeout 5000"]
     if readonly {
         command.args.push("-readonly")
         command.args.push("-list")
