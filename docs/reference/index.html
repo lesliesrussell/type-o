@@ -52,6 +52,29 @@ type-o routes --sdk &gt; tests/requests/tasks/route_sdk.blood</code></pre>
   <p>Request tests run on macOS and Linux with <code>curl</code> and the selected database tools on PATH. SQLite requires <code>sqlite3</code>. PostgreSQL requires <code>initdb</code>, <code>pg_ctl</code>, <code>psql</code>, and libpq located through <code>pg_config</code> or <code>TYPE_O_LIBPQ</code>. A PostgreSQL suite starts a private Unix-socket cluster without using the ambient PostgreSQL connection settings.</p>
   <p>Submit form fields with <code>type_o_request.post</code> and check the status, body, or Location header. Use <code>type_o_request.sql</code> to create test fixtures or verify stored state. The generated suite blocks the next audit insert and checks that the attempted edit rolls back. For an authenticated action, setting <code>Client.actor</code> exercises the normal trusted identity headers on the test server.</p>
   <p><a href="../api/#request-testing">Request testing API</a></p>
+  <h2 id="project-authorization">Project authorization</h2>
+  <p>Generate a resource with <code>--project</code> to share records with project members. The generated contract requires a trusted actor from the identity proxy. If the app uses typed configuration, set <code>authentication: .TrustedProxy</code>.</p>
+  <pre><code>type-o generate resource tasks title:text --project --site ./tracker
+type-o migrate ./tracker
+type-o test ./tracker</code></pre>
+  <p>Provision projects in <code>typeo_projects</code> and grant members access by inserting their <code>project_id</code>, <code>actor</code>, and <code>role</code> into <code>typeo_project_members</code>. The actor must match the verified identity sent by your proxy.</p>
+  <pre><code>INSERT INTO typeo_projects (name) VALUES ('Launch') RETURNING id;
+-- Use the returned project ID below.
+INSERT INTO typeo_project_members (project_id, actor, role)
+VALUES (1, 'alice', 'editor'), (1, 'bob', 'viewer');</code></pre>
+  <p>Open <code>/projects/1/tasks/</code> as a member. Viewers can list and read records and receive HTTP 403 if they submit a write. Editors can also create and edit. A request for a project outside the actor’s membership or a record outside the selected project receives HTTP 404. Requests without a verified identity receive HTTP 401.</p>
+  <p>The list applies the project predicate before fetching a page or creating a cursor. The write checks membership inside its database transaction and keeps the project filter on the update. The audit entry records the editing actor. The resource write, audit entry, and queued job commit together.</p>
+  <p>For a custom action, install the shared migration with <code>type-o generate policies</code> and copy the SDK emitted by <code>type-o policies --sdk sqlite</code> or <code>type-o policies --sdk postgres</code>. Add it to a package that already has the matching database and model query SDKs. Check the operation with <code>project_allows</code> and reuse the grant’s predicate or filter for model access.</p>
+  <p><a href="../api/#project-policies">Project policy API</a> · <a href="../deploy/#app-configuration">Application configuration</a></p>
+  <h2 id="attachments">Project attachments</h2>
+  <pre><code>type-o generate resource documents title:text --project --attachments --site ./tracker
+type-o build ./tracker
+type-o migrate ./tracker
+type-o jobs work ./tracker</code></pre>
+  <p>An editor can attach a file to a saved record. Viewers can download files for records in their project. Uploads use the browser’s native multipart form, accept one file up to 256 KiB, and require the same origin and trusted identity as other writes. Downloads check project membership and record scope before returning bytes. They are sent as downloads with private, no-store caching.</p>
+  <p>The database stores the attachment name, size, and opaque storage key. Keep <code>.type-o-data/attachments/</code> private and writable by the app and job worker. The directory lives alongside the database settings and outside the published build. For PostgreSQL, the app still uses local files, so web and job processes must share the same persistent attachment directory. Back it up with the database.</p>
+  <p>Before writing a file, the app commits a cleanup job scheduled ten minutes later. If the attachment succeeds, the cleanup job leaves it intact. If the upload is abandoned or the metadata write rolls back, the worker removes the staged file. Run the worker against the same storage as the app.</p>
+  <p><code>python3 tools/check-attachments.py</code> tests binary round trips, viewer and editor access, upload limits, and job cleanup on SQLite and PostgreSQL. <a href="../api/#attachment-api">Attachment API</a></p>
   <h2 id="background-jobs">Background jobs</h2>
   <p>Run <code>type-o generate jobs &lt;site&gt;</code> for the shared queue migration. Generated resources already include it. A job handler is a native Blood package in <code>src/jobs/&lt;name&gt;/</code> with an executable entry in <code>package.blood</code>. Its directory name is the job name. Build and migrate before starting the worker.</p>
   <p>Use <code>type-o jobs --sdk sqlite</code> or <code>type-o jobs --sdk postgres</code> for the producer SDK, and <code>type-o jobs --sdk handler</code> for the worker input SDK. Give the producer and handler the same Blood <code>std.Json</code> payload type. In a database transaction, enqueue with the callback’s connection so the model write and job commit or roll back together.</p>

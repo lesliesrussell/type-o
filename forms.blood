@@ -43,6 +43,7 @@ struct ActionSpec {
     live_queries: bool = false,
     trace: bool = false,
     authenticated: bool = false,
+    attachments: bool = false,
     fields: Vec<ActionField> = [],
 }
 
@@ -81,6 +82,7 @@ struct ActionResponse {
     status: u64 = 200,
     location: str = "",
     issue: Option<FormIssue> = .None,
+    download: Option<UploadPayload> = .None,
     html: str = "",
     patches: Vec<ActionPatch> = [],
     reset: bool = false,
@@ -224,6 +226,9 @@ fn decode_action_spec(text: str, path: str) -> ActionSpec fails { BuildError } {
     if spec.live_queries && (!spec.fragments || action_routes(spec).is_empty()) {
         fail BuildError { path: path.clone(), message: "Live queries require fragments and an action route" }
     }
+    if spec.attachments && (!spec.authenticated || spec.response != "page") {
+        fail BuildError { path: path.clone(), message: "Attachments require an authenticated page action" }
+    }
     let names: Vec<str> = []
     for page in spec.named_pages {
         if !is_slug(page.name) || names.contains(page.name) {
@@ -264,7 +269,7 @@ fn decode_action_spec(text: str, path: str) -> ActionSpec fails { BuildError } {
     }
     let seen: Vec<str> = []
     for field in spec.fields {
-        if !is_slug(field.name) || field.name == "actor" || (spec.fragments && field.name == "live") ||
+        if !is_slug(field.name) || field.name == "actor" || (spec.attachments && field.name == "upload") || (spec.fragments && field.name == "live") ||
             (spec.live_queries && field.name == "read") ||
             (spec.trace && field.name == "request_id") || (!spec.route_links.is_empty() && field.name == "routes") || seen.contains(field.name) ||
             (field.type != "text" && field.type != "u64") || field.max_bytes > 8192 ||

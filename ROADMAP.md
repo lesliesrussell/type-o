@@ -28,6 +28,11 @@ regressions.
   SQLite and PostgreSQL.
 - [x] Provide durable Blood jobs with transactional enqueue, concurrent claims,
   retries, lease recovery, and request-test helpers on both databases.
+- [x] Share project membership policies across SQLite and PostgreSQL. Generate
+  viewer and editor resources with scoped pagination and request coverage
+  for denied writes.
+- [x] Generate private project attachments with bounded multipart uploads,
+  authorized downloads, and durable cleanup on both database adapters.
 
 ## Blood-native authoring
 

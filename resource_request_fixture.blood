@@ -1,6 +1,6 @@
 namespace type_o
 
-fn write_resource_request_test(site: str, slug: str, name: str, fields: Vec<GeneratedField>) -> str needs { std.sys.Fs } fails { BuildError, std.sys.IoError } {
+fn write_resource_request_test(site: str, slug: str, name: str, fields: Vec<GeneratedField>, project: bool, attachments: bool) -> str needs { std.sys.Fs } fails { BuildError, std.sys.IoError } {
     let root = std.path.join(site, REQUEST_TEST_DIR)
     let suite = std.path.join(root, slug)
     if std.sys.Fs.exists(suite)? {
@@ -22,7 +22,28 @@ fn write_resource_request_test(site: str, slug: str, name: str, fields: Vec<Gene
     let changed = if first.numeric { "8" } else { "Edited" }
     let message = if first.numeric { "Enter an integer." } else { "Enter a value." }
     let field = first.name.clone()
-    let source = RESOURCE_REQUEST_TEST.replace("__SLUG__", slug).replace("__FIELDS__", body)
+    let setup = if project { PROJECT_REQUEST_SETUP.clone() } else {
+        "        let project_values: Vec<type_o_routes.Value> = []"
+    }
+    let columns = ""
+    let values = ""
+    for field in fields {
+        let name = field.name.clone()
+        columns.push(", \"$name\"")
+        let seed = if field.numeric { "n" } else { "'Seed-' || CAST(n AS TEXT)" }
+        values.push(", $seed")
+    }
+    let expected = if first.numeric { "150" } else { "Seed-150" }
+    let hidden = if first.numeric { "201" } else { "Seed-201" }
+    let boundary = if first.numeric { "100" } else { "Seed-100" }
+    let policy = if project {
+        PROJECT_REQUEST_ASSERTIONS.replace("__SEED_COLUMNS__", columns).replace("__SEED_VALUES__", values)
+            .replace("__VISIBLE__", expected).replace("__HIDDEN__", hidden).replace("__BOUNDARY__", boundary)
+    } else { "" }
+    let project_form = if project { r#"        fields.push(type_o_request.Field { name: "board", value: "11" })"# } else { "" }
+    let file_form = if attachments { r#"        assert type_o_request.get(client, detail)?.body.contains("multipart/form-data")"# } else { "" }
+    let source = RESOURCE_REQUEST_TEST.replace("__ATTACHMENT_FORM__", file_form).replace("__POLICY_SETUP__", setup).replace("__POLICY_ASSERTIONS__", policy)
+        .replace("__PROJECT_FORM__", project_form).replace("__EDIT_ACTOR__", if project { "peer_editor" } else { "client" }).replace("__SLUG__", slug).replace("__FIELDS__", body)
         .replace("__RECORD_TABLE__", "type_o_$name").replace("__AUDIT_TABLE__", "typeo_audit_$name")
         .replace("__PROCESSED_TABLE__", "typeo_processed_$name").replace("__FIELD__", field).replace("__INVALID__", draft).replace("__CHANGED__", changed).replace("__MESSAGE__", message)
     std.sys.write_text(std.path.join(suite, "package.blood"), "Package { name: \"request_$name\" }\n")?
@@ -38,19 +59,24 @@ const RESOURCE_REQUEST_TEST: str = r##"namespace resource_request
 test "resource serves requests, validates drafts, locks edits, and rolls back audit failures" {
     provide { std.sys.Host } {
         let client = type_o_request.Client { actor: "type-o-test" }
-        let list = type_o_request.route("__SLUG__-list")?
+__POLICY_SETUP__
+        let list = type_o_request.route("__SLUG__-list", project_values)?
         assert type_o_request.get(client, list)?.status == 200
         let endpoint = "/_actions/__SLUG__"
         let fields: Vec<type_o_request.Field> = [
 __FIELDS__
         ]
+__PROJECT_FORM__
         let created = type_o_request.post(client, endpoint, fields)?
         assert created.status == 303
         let .Some(location) = type_o_request.header(created, "location") else { assert false; return }
         assert location.starts_with(list) && location.ends_with("/") && location.len() > list.len() + 1
         let id = std.num.parse_u64(location[list.len()..location.len() - 1])?
-        let detail = type_o_request.route("__SLUG__-detail", [type_o_routes.Value { name: "id", value: "$id" }])?
+        let detail_values = project_values.clone()
+        detail_values.push(type_o_routes.Value { name: "id", value: "$id" })
+        let detail = type_o_request.route("__SLUG__-detail", detail_values)?
         assert detail == location && type_o_request.get(client, detail)?.status == 200
+__ATTACHMENT_FORM__
         let anonymous = type_o_request.get(type_o_request.Client {}, detail)?
         if anonymous.status == 401 {
             assert type_o_request.get(type_o_request.Client { actor: "other-test-actor" }, detail)?.status == 404
@@ -79,8 +105,8 @@ __FIELDS__
         assert type_o_request.queued_payloads<type_o_resource_job.Saved>("__SLUG__-saved")?.len() == 1
         let _ = type_o_request.sql("DELETE FROM __AUDIT_TABLE__ WHERE record_id = $id AND revision = 2")?
 
-        let edited = type_o_request.post(client, endpoint, fields)?
-        assert edited.status == 303 && type_o_request.header(edited, "location") == .Some(detail)
+        let edited = type_o_request.post(__EDIT_ACTOR__, endpoint, fields)?
+        assert edited.status == 303 && type_o_request.header(edited, "location") == .Some(detail.clone())
         assert type_o_request.post(client, endpoint, fields)?.status == 409
         assert type_o_request.sql(state)? == "2|__CHANGED__"
         assert type_o_request.sql(audit)? == "created\nedited"
@@ -90,6 +116,64 @@ __FIELDS__
         assert type_o_request.work_job()?.ends_with(" completed")
         assert type_o_request.work_job()? == "idle"
         assert type_o_request.sql("SELECT revision FROM __PROCESSED_TABLE__ WHERE record_id = $id ORDER BY revision")? == "1\n2"
+__POLICY_ASSERTIONS__
     }
 }
+"##
+
+const PROJECT_REQUEST_SETUP: str = r##"        let _ = type_o_request.sql("INSERT INTO typeo_projects (id, name) VALUES (11, 'Shared'), (22, 'Other');
+            INSERT INTO typeo_project_members (project_id, actor, role) VALUES
+                (11, 'type-o-test', 'editor'), (11, 'peer-editor', 'editor'), (11, 'viewer', 'viewer'), (22, 'other-test-actor', 'editor')")?
+        let project_values: Vec<type_o_routes.Value> = [type_o_routes.Value { name: "project", value: "11" }]
+        let peer_editor = type_o_request.Client { actor: "peer-editor" }
+"##
+
+const PROJECT_REQUEST_ASSERTIONS: str = r##"        let viewer = type_o_request.Client { actor: "viewer" }
+        let outsider = type_o_request.Client { actor: "other-test-actor" }
+        let visible = type_o_request.get(viewer, detail)?
+        type_o_request.expect_status(visible, 200)?
+        assert visible.body.contains(">__CHANGED__<") && !visible.body.contains("<form")
+        type_o_request.expect_status(type_o_request.get(outsider, list)?, 404)?
+        let records = "SELECT COUNT(*) FROM __RECORD_TABLE__"
+        let count = type_o_request.sql(records)?
+        let denied = fields.clone()
+        denied[0].value = "9"
+        denied[denied.len() - 1].value = "2"
+        type_o_request.expect_status(type_o_request.post(viewer, endpoint, denied)?, 403)?
+        type_o_request.expect_status(type_o_request.post(viewer, endpoint, [
+            type_o_request.Field { name: "board", value: "11" },
+            type_o_request.Field { name: "field1", value: "__CHANGED__" },
+        ])?, 403)?
+        type_o_request.expect_status(type_o_request.post(outsider, endpoint, denied)?, 404)?
+        assert type_o_request.sql("SELECT actor FROM __AUDIT_TABLE__ WHERE record_id = $id ORDER BY revision")? == "type-o-test\npeer-editor"
+        let total_jobs = "SELECT COUNT(*) FROM typeo_jobs WHERE name = '__SLUG__-saved'"
+        assert type_o_request.sql(records)? == count && type_o_request.sql(state)? == "2|__CHANGED__"
+        assert type_o_request.sql(audit)? == "created\nedited" && type_o_request.sql(total_jobs)? == "2"
+
+        let _ = type_o_request.sql(r#"WITH RECURSIVE numbers(n) AS (
+            SELECT 100 UNION ALL SELECT n + 1 FROM numbers WHERE n < 150
+        ) INSERT INTO __RECORD_TABLE__(id, project_id, owner, revision__SEED_COLUMNS__)
+          SELECT n, 11, 'another-author', 1__SEED_VALUES__ FROM numbers;
+        WITH RECURSIVE numbers(n) AS (
+            SELECT 201 UNION ALL SELECT n + 1 FROM numbers WHERE n < 255
+        ) INSERT INTO __RECORD_TABLE__(id, project_id, owner, revision__SEED_COLUMNS__)
+          SELECT n, 22, 'another-author', 1__SEED_VALUES__ FROM numbers"#)?
+        let first = type_o_request.get(viewer, list)?
+        type_o_request.expect_status(first, 200)?
+        assert !first.body.contains("<form") && first.body.contains(">__VISIBLE__<") && !first.body.contains(">__HIDDEN__<")
+        assert first.body.split("/projects/11/__SLUG__/").len() == 52
+        assert first.body.contains("?before=101") && !first.body.contains(">__BOUNDARY__<")
+        let next = type_o_request.get(viewer, "$list?before=101")?
+        assert next.status == 200 && next.body.contains(">__BOUNDARY__<") && next.body.contains(">__CHANGED__<")
+        assert !next.body.contains("Older records") && !next.body.contains(">__HIDDEN__<")
+        type_o_request.expect_status(type_o_request.get(viewer, "${list}201/")?, 404)?
+        denied[denied.len() - 2].value = "201"
+        type_o_request.expect_status(type_o_request.post(client, endpoint, denied)?, 404)?
+        denied[denied.len() - 3].value = "22"
+        type_o_request.expect_status(type_o_request.post(client, endpoint, denied)?, 404)?
+        denied[denied.len() - 3].value = "11"
+        let _ = type_o_request.sql("UPDATE typeo_project_members SET role = 'viewer' WHERE project_id = 11 AND actor = 'type-o-test'")?
+        denied[denied.len() - 2].value = "$id"
+        type_o_request.expect_status(type_o_request.post(client, endpoint, denied)?, 403)?
+        assert type_o_request.sql(audit)? == "created\nedited" && type_o_request.sql(total_jobs)? == "2"
 "##

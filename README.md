@@ -76,6 +76,40 @@ the same transaction. Run `type-o routes ./tracker` after building
 to inspect the generated endpoints. Start with the [resource guide](https://lesliesrussell.github.io/type-o/start/#generate-a-resource)
 for the route, authentication settings, and backend requirements.
 
+## Generate a project-scoped resource
+
+```sh
+type-o generate resource tasks title:text --project --site ./tracker
+type-o migrate ./tracker
+```
+
+Project resources require a trusted identity proxy. Add rows to `typeo_projects`
+and give actors `viewer` or `editor` membership in `typeo_project_members`.
+Project members can read collections and records under `/projects/<project>/tasks/`.
+Editors can create and edit records within their projects.
+
+The generated request suite verifies both roles, cross-project isolation,
+scoped pagination, and transactional denial. See the
+[project authorization guide](https://lesliesrussell.github.io/type-o/reference/#project-authorization).
+
+## Attach files to project records
+
+```sh
+type-o generate resource documents title:text --project --attachments --site ./tracker
+type-o build ./tracker
+type-o migrate ./tracker
+type-o jobs work ./tracker
+```
+
+Editors can upload files up to 256 KiB. Project viewers can download them.
+Files live in the private `.type-o-data/attachments/` directory and are
+served through the authorized record route. The worker removes abandoned
+uploads. Managed SQLite backups preserve the files in a sibling
+`.attachments` directory when the snapshot contains attachments.
+
+See the [attachment guide](https://lesliesrussell.github.io/type-o/reference/#attachments)
+for deployment and tests.
+
 ## Run background jobs
 
 Generated resources enqueue a typed follow-up in the same transaction as the

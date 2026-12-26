@@ -41,6 +41,8 @@ fn next_migration_name(files: Vec<str>, name: str) -> str {
 
 fn generate_migration(site: str, name: str, reversible: bool = false) -> str needs { std.sys.Fs } fails { BuildError, std.sys.IoError, std.Malformed } {
     if name == JOB_MIGRATION { fail BuildError { path: site.clone(), message: "Use generate jobs for the framework queue migration" } }
+    if name == PROJECT_MIGRATION { fail BuildError { path: site.clone(), message: "Use generate policies for the project membership migration" } }
+    if name == ATTACHMENT_MIGRATION { fail BuildError { path: site.clone(), message: "Use generate resource --project --attachments to install attachment storage" } }
     let down: Option<str> = if reversible { .Some(MIGRATION_DRAFT) } else { .None }
     write_generated_migration(site, name, MIGRATION_DRAFT, down)?
 }

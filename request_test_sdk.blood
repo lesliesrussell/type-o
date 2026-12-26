@@ -115,6 +115,12 @@ pub fn get(client: Client, path: str) -> Response needs { std.sys.Env, std.sys.P
     send(client, path, false, [])?
 }
 
+pub fn expect_status(response: Response, expected: u64) fails { Error } {
+    if response.status != expected {
+        fail Error { message: "Expected HTTP $expected, received ${response.status}" }
+    }
+}
+
 pub fn post(client: Client, path: str, fields: Vec<Field>) -> Response needs { std.sys.Env, std.sys.Process } fails { Error, std.sys.IoError } {
     send(client, path, true, fields)?
 }

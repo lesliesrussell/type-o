@@ -67,14 +67,20 @@ fn content_type(path: str) -> str {
     "application/octet-stream"
 }
 
-fn respond(client: std.os.Fd, mut trace: RequestLog, status: str, media: str, body: [u8], head: bool, cache: str = "no-store", location: str = "") needs { std.sys.Net } fails { std.sys.IoError } {
+fn respond(client: std.os.Fd, mut trace: RequestLog, status: str, media: str, body: [u8], head: bool, cache: str = "no-store", location: str = "", attachment: str = "") needs { std.sys.Net } fails { std.sys.IoError } {
     let code = request_status(status)
     let metadata = if code == 204 { "" } else {
         "Content-Type: $media\r\nContent-Length: ${body.len()}\r\n"
     }
     let allow = if code == 405 { "Allow: GET, HEAD\r\n" } else { "" }
     let redirect = if location.is_empty() { "" } else { "Location: $location\r\n" }
-    let header = "HTTP/1.1 $status\r\nX-Request-Id: ${trace.request_id}\r\n${metadata}Connection: close\r\nX-Content-Type-Options: nosniff\r\nCache-Control: $cache\r\n$allow${redirect}\r\n"
+    let disposition = ""
+    if !attachment.is_empty() {
+        let name = ""
+        std.enc.push_percent(mut name, attachment, .Component)
+        disposition.push("Content-Disposition: attachment; filename=\"attachment\"; filename*=UTF-8''$name\r\n")
+    }
+    let header = "HTTP/1.1 $status\r\nX-Request-Id: ${trace.request_id}\r\n${metadata}Connection: close\r\nX-Content-Type-Options: nosniff\r\nCache-Control: $cache\r\n$allow$redirect$disposition\r\n"
     std.sys.Net.send(client, header)?
     trace.status = code
     if !head && code != 204 && body.len > 0 { std.sys.Net.send(client, body)? }
@@ -146,7 +152,7 @@ struct HttpRequest {
     method: str,
     target: str,
     headers: str,
-    body: str,
+    body: Vec<u8>,
 }
 
 fn read_request(client: std.os.Fd, deadline: u64) -> Option<HttpRequest> needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
@@ -154,13 +160,13 @@ fn read_request(client: std.os.Fd, deadline: u64) -> Option<HttpRequest> needs {
     while buffer.len() < HEADER_LIMIT {
         let received = receive_before(client, mut buffer, HEADER_LIMIT - buffer.len(), deadline)?
         if received == 0 { return .None }
-        let input = buffer.to_str() ?? ""
-        let end = input.find("\r\n\r\n") ?? input.len()
-        if end < input.len() {
+        let marker = std.bytes.of_str("\r\n\r\n")
+        if find_bytes(buffer.view_of(), marker.view_of()) is .Some(end) {
+            let input = buffer.to_str_range(0, end) ?? ""
             let .Some((method, target)) = parse_request(input) else { return .None }
             let start = input.find("\r\n") ?? end
             let headers = if start == end { "" } else { input[start + 2..end].clone() }
-            return .Some(HttpRequest { method: move method, target: move target, headers: move headers, body: input[end + 4..input.len()].clone() })
+            return .Some(HttpRequest { method: move method, target: move target, headers: move headers, body: buffer.view_range(end + 4, buffer.len()).to_vec() })
         }
     }
     .None

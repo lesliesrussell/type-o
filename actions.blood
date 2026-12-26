@@ -236,10 +236,43 @@ fn serve_action(client: std.os.Fd, mut trace: RequestLog, request: HttpRequest, 
         respond(client, mut trace, "404 Not Found", plain, "Action not found\n", false)?
         return
     }
-    let .Some(length) = form_length(request.headers, origin) else {
-        trace.error = "invalid_action_form"
-        respond(client, mut trace, "400 Bad Request", plain, "Expected a same-origin URL-encoded form\n", false)?
-        return
+    let content_type = header_value(request.headers, "content-type") ?? ""
+    let multipart = std.text.ascii_lower_str(content_type).starts_with("multipart/form-data")
+    let boundary = ""
+    let length = 0u64
+    if multipart {
+        let schema = action_spec_path(std.path.join(root, ".type-o-actions"), name)
+        let spec = try { read_action_spec(schema)? } catch {
+            BuildError { .. } | std.sys.IoError { kind: .NotFound | .NotDir, .. } => ActionSpec {},
+            _ => ?,
+        }
+        if !spec.attachments {
+            respond(client, mut trace, "415 Unsupported Media Type", plain, "This action does not accept attachments\n", false)?
+            return
+        }
+        if verified_actor(request.headers, proxy_key).is_none() {
+            respond(client, mut trace, "401 Unauthorized", plain, "Sign in through the configured identity proxy.\n", false)?
+            return
+        }
+        let parsed = multipart_boundary(content_type)
+        let size = std.num.parse_u64(header_value(request.headers, "content-length") ?? "") ?? 0
+        if parsed.is_none() || size == 0 || (header_value(request.headers, "origin") ?? "") != origin || has_transfer_encoding(request.headers) {
+            respond(client, mut trace, "400 Bad Request", plain, "Expected a same-origin multipart upload\n", false)?
+            return
+        }
+        if size > MULTIPART_LIMIT {
+            respond(client, mut trace, "413 Content Too Large", plain, "File exceeds the upload limit\n", false)?
+            return
+        }
+        boundary = parsed ?? ""
+        length = size
+    } else {
+        let .Some(size) = form_length(request.headers, origin) else {
+            trace.error = "invalid_action_form"
+            respond(client, mut trace, "400 Bad Request", plain, "Expected a same-origin URL-encoded form\n", false)?
+            return
+        }
+        length = size
     }
     let executable = std.path.join(std.path.join(root, ".type-o-actions"), action_filename(name))
     let action = try { std.sys.Fs.stat(executable)? } catch {
@@ -258,13 +291,29 @@ fn serve_action(client: std.os.Fd, mut trace: RequestLog, request: HttpRequest, 
     trace.action = name.clone()
     let body = std.bytes.Bytes.new()
     let available = std.num.min(length, request.body.len())
-    body.push_bytes(std.bytes.of_str(request.body).view_of()[0..available])
+    body.push_bytes(request.body.view_of()[0..available])
     while body.len() < length {
         if receive_before(client, mut body, length - body.len(), deadline)? == 0 {
             trace.error = "incomplete_action_form"
             respond(client, mut trace, "400 Bad Request", plain, "Incomplete form\n", false)?
             return
         }
+    }
+    if multipart {
+        let upload = try { decode_multipart(body.view_of(), boundary)? } catch {
+            MultipartError { oversized } => {
+                let status = if oversized { "413 Content Too Large" } else { "400 Bad Request" }
+                respond(client, mut trace, status, plain, "Invalid file upload\n", false)?
+                return
+            },
+            std.Malformed { .. } => {
+                respond(client, mut trace, "400 Bad Request", plain, "Invalid upload fields\n", false)?
+                return
+            },
+        }
+        send_action(client, mut trace, root, name, executable, std.bytes.of_str(upload.fields).view_of(),
+            request.headers, proxy_key, runtime, false, false, [], .Some(upload.upload.clone()))?
+        return
     }
     send_action(client, mut trace, root, name, executable, body.view_of(), request.headers, proxy_key, runtime, false, false)?
 }
@@ -338,7 +387,7 @@ fn action_status(code: u64) -> str {
     }
 }
 
-fn send_action(client: std.os.Fd, mut trace: RequestLog, root: str, name: str, executable: str, body: [u8], headers: str, proxy_key: str, runtime: ActionRuntime, query: bool, head: bool, captures: Vec<PathValue> = []) needs { std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+fn send_action(client: std.os.Fd, mut trace: RequestLog, root: str, name: str, executable: str, body: [u8], headers: str, proxy_key: str, runtime: ActionRuntime, query: bool, head: bool, captures: Vec<PathValue> = [], upload: Option<UploadPayload> = .None) needs { std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
     let plain = "text/plain; charset=utf-8"
     trace.action = name.clone()
     let schema = action_spec_path(std.path.join(root, ".type-o-actions"), name)
@@ -346,6 +395,7 @@ fn send_action(client: std.os.Fd, mut trace: RequestLog, root: str, name: str, e
     let structured = false
     let execution = "serial"
     let fragments = false
+    let attachments = false
     if std.sys.Fs.exists(schema)? {
         let spec = try { read_action_spec(schema)? } catch {
             BuildError { .. } => {
@@ -356,6 +406,7 @@ fn send_action(client: std.os.Fd, mut trace: RequestLog, root: str, name: str, e
             _ => ?
         }
         structured = spec.response == "page"
+        attachments = spec.attachments
         execution = spec.execution.clone()
         fragments = spec.fragments && (!query || spec.live_queries) && !head && live_request(headers)
         let actor = ""
@@ -402,6 +453,10 @@ fn send_action(client: std.os.Fd, mut trace: RequestLog, root: str, name: str, e
             if payload.len() > 1 { payload.push(",") }
             let routes = std.json.encode(spec.resolved_links)
             payload.push("\"routes\":$routes")
+        }
+        if upload is .Some(file) && attachments {
+            if payload.len() > 1 { payload.push(",") }
+            payload.push("\"upload\":${std.json.encode(file)}")
         }
         if json != "{}" {
             if payload.len() > 1 { payload.push(",") }
@@ -452,6 +507,17 @@ fn send_action(client: std.os.Fd, mut trace: RequestLog, root: str, name: str, e
                     respond(client, mut trace, "500 Internal Server Error", plain, "Invalid action response\n", head)?
                     return
                 }
+            }
+            if page.download is .Some(file) {
+                let data = std.enc.base64_decode_vec(std.bytes.of_str(file.data).view_of(), .Standard) ?? []
+                if !attachments || !query || page.status != 200 || !valid_attachment_name(file.filename) ||
+                    data.is_empty() || data.len() > ATTACHMENT_LIMIT {
+                    trace.error = "action_download"
+                    respond(client, mut trace, "500 Internal Server Error", plain, "Invalid attachment response\n", head)?
+                    return
+                }
+                respond(client, mut trace, "200 OK", "application/octet-stream", data.view_of(), head, "private, no-store", "", file.filename)?
+                return
             }
             if page.status == 303 || !page.location.is_empty() {
                 if page.status != 303 || query || !action_location(page.location) {

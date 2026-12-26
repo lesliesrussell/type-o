@@ -95,11 +95,11 @@ def check_models(exe, directory, env, backend):
     )
     main = action / "main.blood"
     source = main.read_text()
-    hook = '                let event = if created'
+    hook = '        let event = if created'
     assert source.count(hook) == 1
     # Extend the generated transaction with a second application write.
     main.write_text(source.replace(hook,
-        f'                type_o_{backend}.execute(connection, "UPDATE resource_totals SET writes = writes + 1")?\n'
+        f'        type_o_{backend}.execute(db, "UPDATE resource_totals SET writes = writes + 1")?\n'
         + hook))
     migrations = site / ("migrations/postgres" if postgres else "migrations")
     up = next(migrations.glob("*_create_entries.sql"))

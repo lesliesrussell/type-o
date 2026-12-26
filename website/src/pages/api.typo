@@ -10,6 +10,8 @@ const root = "../"
       <a href="#templates">Templates</a>
       <a href="#actions">Routes and actions</a>
       <a href="#request-testing">Request testing</a>
+      <a href="#project-policies">Project authorization</a>
+      <a href="#attachment-api">Attachments</a>
       <a href="#jobs">Background jobs</a>
       <a href="#browser">Browser bindings</a>
       <a href="#database">Database API</a>
@@ -39,7 +41,9 @@ const root = "../"
           <tr><td><code>preview [site] [port]</code></td><td>Serve the existing build for local inspection.</td></tr>
           <tr><td><code>serve [site] [port]</code></td><td>Run a built app with its configured public origin and optional identity proxy.</td></tr>
           <tr><td><code>generate migration &lt;name&gt; [site] [--reversible]</code></td><td>Create a draft SQL file after existing migrations. With <code>--reversible</code>, also create a matching file in its <code>down/</code> directory.</td></tr>
-          <tr><td><code>generate resource &lt;name&gt; &lt;field:type&gt;... [--site &lt;dir&gt;]</code></td><td>Generate a Blood model, named list and edit routes, native forms, tests, and a paired SQL migration. Field types are <code>text</code> and <code>integer</code>.</td></tr>
+          <tr><td><code>generate resource &lt;name&gt; &lt;field:type&gt;... [--site &lt;dir&gt;] [--project [--attachments]]</code></td><td>Generate a Blood model, named routes, native forms, tests, and migrations. Add <code>--project</code> for project membership and authenticated routes, and <code>--attachments</code> to add private file storage. Field types are <code>text</code> and <code>integer</code>.</td></tr>
+          <tr><td><code>generate policies [site]</code></td><td>Install the shared project and membership migration.</td></tr>
+          <tr><td><code>policies --sdk sqlite|postgres</code></td><td>Print the Blood project policy SDK for the selected adapter.</td></tr>
           <tr><td><code>migrations [site] [--json] [--check]</code></td><td>Compare migration files with the database history. Status is read-only. With <code>--check</code>, exit 1 if any migration is pending, a draft, modified, or missing.</td></tr>
           <tr><td><code>migrate [site]</code></td><td>Apply ordered SQL migrations. SQLite uses <code>migrations/*.sql</code>. PostgreSQL uses <code>migrations/postgres/*.sql</code>.</td></tr>
           <tr><td><code>rollback [site]</code></td><td>Reverse the latest recorded migration using the rollback SQL saved when it was applied.</td></tr>
@@ -121,6 +125,7 @@ const root = "../"
           <tr><td><code>post(client, path, fields)</code></td><td>Send form-encoded <code>Field</code> values with the test origin. Fields have a <code>name</code> and <code>value</code>.</td></tr>
           <tr><td><code>header(response, name)</code></td><td>Read a response header case-insensitively as <code>Option&lt;str&gt;</code>.</td></tr>
           <tr><td><code>queued_payloads&lt;T&gt;(name)</code></td><td>Read and decode queued payloads for the named job in queue ID order.</td></tr>
+          <tr><td><code>expect_status(response, expected)</code></td><td>Fail a request test with the expected and actual HTTP statuses when they differ.</td></tr>
           <tr><td><code>work_job()</code></td><td>Run one eligible job in the disposable app and return its worker outcome.</td></tr>
           <tr><td><code>sql(statement)</code></td><td>Run fixture SQL against the disposable database. Return query rows as newline-separated text with pipe-separated columns.</td></tr>
         </tbody>
@@ -129,6 +134,24 @@ const root = "../"
       <p><a href="../reference/#request-tests">Request testing guide</a></p>
     </section>
 
+    <section id="project-policies">
+      <h2>Project authorization</h2>
+      <div class="api-table"><table>
+        <thead><tr><th scope="col">Operation</th><th scope="col">Behavior</th></tr></thead>
+        <tbody>
+          <tr><td><code>project_grant(db, project, actor, lock = false)</code></td><td>Return <code>Option&lt;ProjectGrant&gt;</code> for a verified actor’s project membership. For a write, call inside the write transaction with <code>lock</code> set to true. PostgreSQL holds a shared lock on the membership row. SQLite protects the check with its write transaction.</td></tr>
+          <tr><td><code>project_allows(grant, operation)</code></td><td>Viewers and editors can <code>.List</code> and <code>.Read</code>. Editors can also <code>.Create</code> and <code>.Edit</code>.</td></tr>
+          <tr><td><code>project_predicate(grant)</code></td><td>Return a typed <code>project_id</code> predicate for a collection query.</td></tr>
+          <tr><td><code>project_filter(grant)</code></td><td>Return a <code>project_id</code> equality filter for model lookup and update.</td></tr>
+        </tbody>
+      </table></div>
+      <p>Use the same grant for the permission check and data scope. On create, set the model’s project ID to the project that was authorized. <a href="../reference/#project-authorization">Project authorization guide</a></p>
+    </section>
+    <section id="attachment-api">
+      <h2>Attachments</h2>
+      <p>An authenticated page action can set <code>attachments: true</code> in its contract. A same-origin multipart POST can include ordinary declared form fields and one part named <code>file</code>. The server supplies the action’s <code>upload</code> context as an optional object with <code>filename</code> and base64 <code>data</code>. Files above 256 KiB return HTTP 413.</p>
+      <p>After authorizing a GET or HEAD request, an attachment-enabled page action can return a status-200 response with <code>download</code> containing <code>filename</code> and base64 <code>data</code>. The server responds with <code>application/octet-stream</code> and a download disposition. <a href="../reference/#attachments">Project attachment guide</a></p>
+    </section>
     <section id="jobs">
       <h2>Background jobs</h2>
       <div class="api-table"><table>

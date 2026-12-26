@@ -1,0 +1,169 @@
+namespace type_o
+
+const ATTACHMENT_LIMIT: u64 = 262144
+const MULTIPART_LIMIT: u64 = ATTACHMENT_LIMIT + 8192
+
+@derive(std.Json)
+struct UploadPayload {
+    filename: str,
+    data: str,
+}
+
+struct MultipartForm {
+    fields: str,
+    upload: UploadPayload,
+}
+
+struct MultipartError {
+    oversized: bool = false,
+}
+
+fn find_bytes(bytes: [u8], needle: [u8], start: u64 = 0) -> Option<u64> {
+    if needle.len == 0 {
+        if start <= bytes.len { return .Some(start) }
+        return .None
+    }
+    if needle.len > bytes.len || start > bytes.len - needle.len { return .None }
+    for index in start..bytes.len - needle.len + 1 {
+        if bytes[index] != needle[0] { continue }
+        let matches = true
+        for offset in 1..needle.len {
+            if bytes[index + offset] != needle[offset] { matches = false; break }
+        }
+        if matches { return .Some(index) }
+    }
+    .None
+}
+
+fn header_value(headers: str, wanted: str) -> Option<str> {
+    let found: Option<str> = .None
+    for line in headers.split("\r\n") {
+        let colon = line.find(":") ?? line.len()
+        if colon == line.len() { continue }
+        let key = std.text.ascii_lower_str(line[0..colon].trim())
+        if key != wanted { continue }
+        if found.is_some() { return .None }
+        found = .Some(line[colon + 1..line.len()].trim())
+    }
+    found
+}
+
+fn valid_boundary(value: str) -> bool {
+    if value.is_empty() || value.len() > 70 { return false }
+    for index in 0..value.len() {
+        let b = value.byte(index)
+        if !(b >= 48u8 && b <= 57u8 || b >= 65u8 && b <= 90u8 || b >= 97u8 && b <= 122u8 || b == 45u8 || b == 95u8) { return false }
+    }
+    true
+}
+
+fn multipart_boundary(content_type: str) -> Option<str> {
+    let pieces = content_type.split(";")
+    if pieces.len() != 2 || std.text.ascii_lower_str(pieces[0].trim()) != "multipart/form-data" { return .None }
+    let part = pieces[1].trim()
+    if !part.starts_with("boundary=") { return .None }
+    let value = part[9..part.len()].trim()
+    let boundary = if value.len() >= 2 && value.starts_with("\"") && value.ends_with("\"") {
+        value[1..value.len() - 1].clone()
+    } else { value.clone() }
+    if !valid_boundary(boundary) { return .None }
+    .Some(boundary)
+}
+
+fn valid_attachment_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 255 || name == "." || name == ".." { return false }
+    for index in 0..name.len() {
+        let b = name.byte(index)
+        if b < 32u8 || b == 127u8 || b == 47u8 || b == 92u8 { return false }
+    }
+    true
+}
+
+struct PartLabel {
+    name: str,
+    filename: Option<str> = .None,
+}
+
+fn part_label(headers: str) -> PartLabel fails { MultipartError } {
+    let .Some(value) = header_value(headers, "content-disposition") else { fail MultipartError {} }
+    let prefix = "form-data;"
+    if !value.starts_with(prefix) { fail MultipartError {} }
+    let rest = value[prefix.len()..value.len()].trim()
+    let name: Option<str> = .None
+    let filename: Option<str> = .None
+    while !rest.is_empty() {
+        let eq = rest.find("=") ?? rest.len()
+        if eq == rest.len() { fail MultipartError {} }
+        let key = rest[0..eq].trim()
+        let quoted = rest[eq + 1..rest.len()].trim()
+        if !quoted.starts_with("\"") { fail MultipartError {} }
+        let end = quoted.find_from("\"", 1) ?? quoted.len()
+        if end == quoted.len() { fail MultipartError {} }
+        let item = quoted[1..end].clone()
+        if key == "name" && name.is_none() { name = .Some(item) }
+        else if key == "filename" && filename.is_none() { filename = .Some(item) }
+        else { fail MultipartError {} }
+        let tail = quoted[end + 1..quoted.len()].trim()
+        if tail.is_empty() { break }
+        if !tail.starts_with(";") { fail MultipartError {} }
+        rest = tail[1..tail.len()].trim()
+    }
+    let .Some(field) = name else { fail MultipartError {} }
+    if !is_slug(field) { fail MultipartError {} }
+    PartLabel { name: field, filename }
+}
+
+fn decode_multipart(bytes: [u8], boundary: str) -> MultipartForm fails { MultipartError, std.Malformed } {
+    let first = std.bytes.of_str("--$boundary\r\n")
+    let separator = std.bytes.of_str("\r\n--$boundary")
+    let delimiter = std.bytes.of_str("\r\n\r\n")
+    if find_bytes(bytes, first.view_of()) != .Some(0) { fail MultipartError {} }
+    let offset = first.len()
+    let fields = ""
+    let upload: Option<UploadPayload> = .None
+    for part in 0..24 {
+        let header_end = find_bytes(bytes[0..std.num.min(bytes.len, offset + 1028)], delimiter.view_of(), offset) ?? 0
+        if header_end < offset || header_end == 0 { fail MultipartError {} }
+        let label = part_label(std.text.from_utf8_slice(bytes[offset..header_end])?)?
+        let start = header_end + delimiter.len()
+        let end = start
+        let suffix = 0u64
+        while true {
+            let .Some(found) = find_bytes(bytes, separator.view_of(), end) else { fail MultipartError {} }
+            end = found
+            suffix = end + separator.len()
+            if suffix + 2 <= bytes.len && (bytes[suffix] == 13u8 && bytes[suffix + 1] == 10u8 ||
+                bytes[suffix] == 45u8 && bytes[suffix + 1] == 45u8) { break }
+            end += 1
+        }
+        if label.filename is .Some(name) {
+            if label.name != "file" || upload.is_some() || !valid_attachment_name(name) || end == start { fail MultipartError {} }
+            if end - start > ATTACHMENT_LIMIT { fail MultipartError { oversized: true } }
+            upload = .Some(UploadPayload { filename: name.clone(), data: std.enc.base64_str(bytes[start..end], .Standard) })
+        } else {
+            if end - start > ACTION_LIMIT { fail MultipartError {} }
+            if !fields.is_empty() { fields.push("&") }
+            fields.push("${label.name}=")
+            let value = std.text.from_utf8_slice(bytes[start..end])?
+            std.enc.push_percent(mut fields, value, .Component)
+            if fields.len() > ACTION_LIMIT { fail MultipartError {} }
+        }
+        if bytes[suffix] == 45u8 {
+            if suffix + 2 != bytes.len && !(suffix + 4 == bytes.len && bytes[suffix + 2] == 13u8 && bytes[suffix + 3] == 10u8) {
+                fail MultipartError {}
+            }
+            let .Some(file) = upload else { fail MultipartError {} }
+            return MultipartForm { fields, upload: file }
+        }
+        offset = suffix + 2
+    }
+    fail MultipartError {}
+}
+
+fn has_transfer_encoding(headers: str) -> bool {
+    for line in headers.split("\r\n") {
+        let colon = line.find(":") ?? line.len()
+        if colon < line.len() && std.text.ascii_lower_str(line[0..colon].trim()) == "transfer-encoding" { return true }
+    }
+    false
+}

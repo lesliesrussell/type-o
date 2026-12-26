@@ -18,6 +18,7 @@ import time
 from urllib.parse import urlsplit
 
 DATABASE = Path(".type-o-data/app.sqlite3")
+ATTACHMENTS = Path(".type-o-data/attachments")
 
 
 def snapshot(source, target):
@@ -30,6 +31,45 @@ def snapshot(source, target):
                 original.backup(copy)
         # Publish without overwriting an existing backup.
         os.link(temporary, target)
+
+
+def copy_ready_attachments(database, source, target):
+    with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='typeo_uploads' AND type='table'").fetchone():
+            return
+        for (token,) in db.execute("SELECT token FROM typeo_uploads WHERE state='ready'"):
+            if not re.fullmatch(r"[0-9a-f]{32}", token):
+                raise ValueError("Invalid attachment key in SQLite snapshot")
+            folder = target / token
+            target.mkdir(mode=0o700, parents=True, exist_ok=True)
+            folder.mkdir(mode=0o700)
+            original = source / token / "file"
+            if original.parent.is_symlink() or original.is_symlink() or not original.is_file():
+                raise ValueError(f"Attachment missing from release snapshot: {token}")
+            shutil.copyfile(original, folder / "file")
+
+
+def backup_release(release, target):
+    target.parent.mkdir(parents=True, exist_ok=True)
+    companion = target.with_name(target.name + ".attachments")
+    if os.path.lexists(target) or os.path.lexists(companion):
+        raise ValueError(f"Backup already exists: {target}")
+    with tempfile.TemporaryDirectory(dir=target.parent) as directory:
+        temporary = Path(directory) / "snapshot"
+        files = Path(directory) / "attachments"
+        snapshot(release / DATABASE, temporary)
+        copy_ready_attachments(temporary, release / ATTACHMENTS, files)
+        published_files = False
+        try:
+            if files.exists():
+                companion.mkdir(mode=0o700)
+                published_files = True
+                shutil.copytree(files, companion, dirs_exist_ok=True)
+            os.link(temporary, target)
+        except (Exception, KeyboardInterrupt):
+            if published_files:
+                shutil.rmtree(companion)
+            raise
 
 
 class Deployment:
@@ -150,10 +190,14 @@ class Deployment:
                                 ignore=lambda path, _: {".type-o-data"}
                                 if Path(path) == current else set())
                 snapshot(args.backup, candidate / DATABASE)
+                companion = args.backup.with_name(args.backup.name + ".attachments")
+                copy_ready_attachments(candidate / DATABASE, companion, candidate / ATTACHMENTS)
 
             def prepare(current):
                 if args.command == "deploy" and current:
-                    snapshot(self.release(current) / DATABASE, candidate / DATABASE)
+                    previous = self.release(current)
+                    snapshot(previous / DATABASE, candidate / DATABASE)
+                    copy_ready_attachments(candidate / DATABASE, previous / ATTACHMENTS, candidate / ATTACHMENTS)
                 subprocess.run([candidate / "type-o", "migrate", candidate], check=True)
                 if args.command == "deploy":
                     subprocess.run([candidate / "type-o", "deploy", "--check", candidate], check=True)
@@ -200,7 +244,7 @@ def main():
         elif args.command in ("deploy", "restore"):
             deployment.stage(args)
         elif args.command == "backup":
-            snapshot(deployment.current() / DATABASE, args.backup)
+            backup_release(deployment.current(), args.backup)
         elif args.command == "restart":
             deployment.switch(deployment.current().name)
         elif args.command == "rollback":

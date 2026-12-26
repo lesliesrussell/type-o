@@ -1,0 +1,109 @@
+namespace type_o
+
+const RESOURCE_ATTACHMENT_SOURCE: str = r##"const ATTACHMENTS: str = "__ATTACHMENT_TABLE__"
+
+fn attachment_url(routes: Vec<type_o_routes.Route>, scope: ResourceScope, id: i64, file: i64) -> str fails { type_o_routes.Error } {
+    let values = route_values(scope)
+    values.push(type_o_routes.Value { name: "id", value: "$id" })
+    values.push(type_o_routes.Value { name: "file", value: "$file" })
+    type_o_routes.url(routes, "__SLUG__-attachment", values)?
+}
+
+fn attachment_panel(db: type_o_sqlite.Connection, input: Input, scope: ResourceScope, record: Record) -> str needs { type_o_sqlite.Native } fails { type_o_sqlite.Error, type_o_routes.Error } {
+    let body = "<section><h2>Attachments</h2><ul>"
+    let rows = type_o_sqlite.query(db, "SELECT id, filename FROM $ATTACHMENTS WHERE record_id = $$1 ORDER BY id",
+        [.Integer { value: record.id }])?
+    for row in rows {
+        let file = type_o_sqlite.integer(row, 0)?
+        let label = escape(type_o_sqlite.text(row, 1)?)
+        let url = escape(attachment_url(input.routes, scope, record.id, file)?)
+        body.push("<li><a href=\"$url\">$label</a></li>")
+    }
+    body.push("</ul>")
+    if scope.editable {
+        body.push("<form method=\"post\" action=\"/_actions/__SLUG__\" enctype=\"multipart/form-data\"><input type=\"hidden\" name=\"board\" value=\"${scope.project}\"><input type=\"hidden\" name=\"record\" value=\"${record.id}\"><label for=\"attachment-file\">Attach a file</label><input id=\"attachment-file\" name=\"file\" type=\"file\" required><button>Upload</button></form>")
+    }
+    body.push("</section>")
+    body
+}
+
+fn attachment_download(db: type_o_sqlite.Connection, record: Record, file: u64) -> Page needs { type_o_sqlite.Native, std.sys.Fs } fails { type_o_sqlite.Error } {
+    let missing = Page { status: 404, html: document("<h1>Attachment not found</h1>") }
+    if file == 0 || file > std.i64.MAX.to_u64() { return missing }
+    let rows = type_o_sqlite.query(db, "SELECT filename, token, bytes FROM $ATTACHMENTS WHERE id = $$1 AND record_id = $$2",
+        [.Integer { value: file.to_i64() }, .Integer { value: record.id }])?
+    if rows.is_empty() { return missing }
+    let row = rows[0]
+    let .Some(data) = type_o_attachment.load(type_o_sqlite.text(row, 1)?, type_o_sqlite.integer(row, 2)?.to_u64())? else { return missing }
+    Page { download: .Some(type_o_attachment.Transfer {
+        filename: type_o_sqlite.text(row, 0)?, data: std.enc.base64_str(data.view_of(), .Standard),
+    }) }
+}
+
+struct AttachmentTarget {
+    scope: ResourceScope,
+    record: Record,
+}
+
+fn attachment_target(db: type_o_sqlite.Connection, input: Input) -> Result<AttachmentTarget, Page> needs { type_o_sqlite.Native } fails { type_o_sqlite.Error } {
+    let missing = Page { status: 404, html: document("<h1>Record not found</h1>") }
+    let .Some(scope) = resource_scope(db, input)? else { return .Err(missing) }
+    if !scope.allowed || !scope.editable {
+        return .Err(Page { status: 403, html: document("<h1>Permission denied</h1>") })
+    }
+    if input.record == 0 || input.record > std.i64.MAX.to_u64() { return .Err(missing) }
+    let .Some(record) = type_o_sqlite.find_model(db, TABLE, Record {}, input.record.to_i64(), [scope.filter.clone()])? else {
+        return .Err(missing)
+    }
+    .Ok(AttachmentTarget { scope, record })
+}
+
+fn upload_attachment(db: type_o_sqlite.Connection, input: Input, file: type_o_attachment.Transfer) -> Page needs { type_o_sqlite.Native, std.sys.Fs, std.sys.Random } fails { type_o_sqlite.Error, type_o_routes.Error } {
+    let bytes = std.enc.base64_decode_vec(std.bytes.of_str(file.data).view_of(), .Standard) ?? []
+    if bytes.is_empty() || bytes.len() > __ATTACHMENT_LIMIT__ {
+        return Page { status: 422, html: document("<h1>Invalid attachment</h1>") }
+    }
+    let random = try { std.sys.Random.bytes(16)? } catch {
+        std.os.Errno { .. } => fail type_o_sqlite.Error { operation: "generate attachment key", code: 10 }
+    }
+    let token_bytes = std.bytes.Bytes.new()
+    for byte in random { token_bytes.push_hex(byte.to_u64(), 2, .Lower) }
+    let token = token_bytes.into_str_lossy()
+
+    // Commit the cleanup job before creating a file so it survives failures in the attachment transaction.
+    let reservation: Result<AttachmentTarget, Page> = type_o_sqlite.transaction(db) { connection =>
+        try {
+            let target = attachment_target(connection, input)?
+            if target is .Ok(_) {
+                type_o_sqlite.execute(connection, "INSERT INTO typeo_uploads (token, state) VALUES ($$1, 'staged')", [.Text { value: token.clone() }])?
+                let _ = type_o_sqlite.enqueue(connection,
+                    type_o_sqlite.Job<type_o_attachment.Cleanup> { name: "typeo-attachment-cleanup" },
+                    type_o_attachment.Cleanup { token: token.clone() }, type_o_sqlite.JobOptions { delay_seconds: 600 })?
+            }
+            .Ok(target)
+        } catch { error => .Err(error) }
+    }?
+    if reservation is .Err(page) { return page }
+
+    type_o_sqlite.transaction(db) { connection =>
+        try {
+            // Recheck the membership under the same lock as the actual metadata write.
+            let target = match attachment_target(connection, input)? {
+                .Ok(value) => value,
+                .Err(page) => return .Ok(page),
+            }
+            let rows = type_o_sqlite.query(connection, "UPDATE typeo_uploads SET state = 'ready' WHERE token = $$1 AND state = 'staged' RETURNING token",
+                [.Text { value: token.clone() }])?
+            if rows.is_empty() { fail type_o_sqlite.Error { operation: "attachment reservation expired", code: 20 } }
+            type_o_attachment.store(token, bytes)?
+            type_o_sqlite.execute(connection, "INSERT INTO $ATTACHMENTS (record_id, token, filename, bytes) VALUES ($$1, $$2, $$3, $$4)",
+                [.Integer { value: target.record.id }, .Text { value: token.clone() },
+                 .Text { value: file.filename.clone() }, .Integer { value: bytes.len().to_i64() }])?
+            .Ok(redirect(input.routes, target.scope, target.record.id)?)
+        } catch {
+            type_o_sqlite.Error { operation, code } => .Err(type_o_sqlite.Error { operation, code }),
+            type_o_routes.Error { .. } => .Err(type_o_sqlite.Error { operation: "resolve attachment route", code: 20 }),
+        }
+    }?
+}
+"##

@@ -22,7 +22,7 @@ fn resource_label(name: str) -> str {
     "$first$rest"
 }
 
-fn resource_fields(arguments: Vec<str>, site: str) -> Vec<GeneratedField> fails { BuildError } {
+fn resource_fields(arguments: Vec<str>, site: str, project: bool) -> Vec<GeneratedField> fails { BuildError } {
     let fields: Vec<GeneratedField> = []
     let reserved: Vec<str> = ["id", "owner", "revision", "fn", "let", "type", "struct", "enum", "match", "if", "else",
         "while", "for", "in", "return", "move", "mut", "assert", "try", "catch", "fail", "pub", "priv",
@@ -31,7 +31,7 @@ fn resource_fields(arguments: Vec<str>, site: str) -> Vec<GeneratedField> fails 
         "requires", "use", "linear", "view", "as"]
     for argument in arguments {
         let parts = argument.split(":")
-        if parts.len() != 2 || !resource_identifier(parts[0]) || reserved.contains(parts[0]) ||
+        if parts.len() != 2 || !resource_identifier(parts[0]) || reserved.contains(parts[0]) || (project && parts[0] == "project_id") ||
             (parts[1] != "text" && parts[1] != "integer") {
             fail BuildError { path: site.clone(), message: "Use field:text or field:integer with an available lowercase field name" }
         }
@@ -65,11 +65,12 @@ struct ResourceSources {
     migration: str,
 }
 
-fn resource_sources(name: str, fields: Vec<GeneratedField>, postgres: bool) -> ResourceSources {
+fn resource_sources(name: str, fields: Vec<GeneratedField>, postgres: bool, project: bool, attachments: bool) -> ResourceSources {
     let model_fields = ""
     let input_fields = ""
     let form_fields = ""
     let populate = ""
+    let details = ""
     let changes = ""
     let validation = ""
     let columns = ""
@@ -81,6 +82,7 @@ fn resource_sources(name: str, fields: Vec<GeneratedField>, postgres: bool) -> R
         let control = if field.numeric { " type=\"number\" step=\"1\"" } else { " maxlength=\"240\"" }
         let quoted_control = control.replace("\"", "\\\"")
         form_fields.push("    body.push(field_html(\"$input\", \"$name\", \"$label\", input.$input, \"$quoted_control\", issues))\n")
+        details.push("        let $input = escape(input.$input)\n        body.push(\"<dt>$label</dt><dd>$$$input</dd>\")\n")
         if field.numeric {
             model_fields.push("    $name: i64 = 0,\n")
             let interpolation = "$$"
@@ -109,29 +111,70 @@ fn resource_sources(name: str, fields: Vec<GeneratedField>, postgres: bool) -> R
     } else {
         "let summary = escape(record.$summary)"
     }
-    let action = RESOURCE_ACTION.replace("__SLUG__", slug).replace("__LABEL__", label).replace("__TABLE__", table).replace("__AUDIT__", audit)
+    let scope = if project { PROJECT_RESOURCE_SCOPE.clone() } else { OWNER_RESOURCE_SCOPE.clone() }
+    let project_input = if project {
+        r#"    @type_o_forms.Fields(path, max_bytes: 19) project: u64 = 0,
+    @type_o_forms.Fields(max_bytes: 19) board: u64 = 0,"#
+    } else { "" }
+    let scope_model = if project { "    @type_o_sqlite.Model(immutable) project_id: i64 = 0," } else { "" }
+    let new_model = if project { "project_id: scope.project, " } else { "" }
+    let attachment_source = if attachments { RESOURCE_ATTACHMENT_SOURCE.replace("__ATTACHMENT_LIMIT__", "$ATTACHMENT_LIMIT") } else { "" }
+    let attachment_input = if attachments {
+        r#"    @type_o_forms.Fields(path, max_bytes: 19) file: u64 = std.u64.MAX,
+    @type_o_forms.Fields(context) upload: Option<type_o_attachment.Transfer> = .None,"#
+    } else { "" }
+    let download = if attachments { "    download: Option<type_o_attachment.Transfer> = .None," } else { "" }
+    let effects = if attachments { ", std.sys.Fs, std.sys.Random" } else { "" }
+    let read = if attachments { r#"    if input.read && input.file != std.u64.MAX { return attachment_download(db, current, input.file)? }"# } else { "" }
+    let upload = if attachments { r#"    if !input.read && input.upload is .Some(file) { return upload_attachment(db, input, file)? }"# } else { "" }
+    let panel = if attachments { "    body.push(attachment_panel(db, input, scope, current)?)" } else { "" }
+    let action = RESOURCE_ACTION.replace("__ATTACHMENT_SOURCE__", attachment_source).replace("__ATTACHMENT_TABLE__", "typeo_attach_$name")
+        .replace("__ATTACHMENT_IN__", attachment_input).replace("__ATTACHMENT_OUT__", download)
+        .replace("__ATTACHMENT_EFFECTS__", effects)
+        .replace("__RENDER_PANEL__", panel).replace("__DOWNLOAD__", read).replace("__UPLOAD__", upload).replace("__SLUG__", slug).replace("__LABEL__", label).replace("__TABLE__", table).replace("__AUDIT__", audit)
         .replace("__VALIDATION__", validation).replace("__MODEL_FIELDS__", model_fields).replace("__INPUT_FIELDS__", input_fields).replace("__FORM_FIELDS__", form_fields)
-        .replace("__POPULATE__", populate).replace("__CHANGES__", changes).replace("__SUMMARY_READ__", summary_read)
+        .replace("__SCOPE_SOURCE__", scope).replace("__PROJECT_INPUT__", project_input)
+        .replace("__SCOPE_MODEL__", scope_model).replace("__NEW_SCOPE__", new_model)
+        .replace("__DETAIL_FIELDS__", details).replace("__POPULATE__", populate).replace("__CHANGES__", changes).replace("__SUMMARY_READ__", summary_read)
     let key = if postgres { "BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY" } else { "INTEGER PRIMARY KEY" }
     let revision = if postgres { "BIGINT" } else { "INTEGER" }
     let index = "type_o_index_$name"
-    let migration = "CREATE TABLE $table (\n    id $key,\n    owner TEXT NOT NULL,\n    revision $revision NOT NULL$columns\n);\nCREATE INDEX $index ON $table(owner, id);\nCREATE TABLE $audit (\n    record_id $revision NOT NULL REFERENCES $table(id),\n    revision $revision NOT NULL,\n    actor TEXT NOT NULL,\n    event TEXT NOT NULL,\n    PRIMARY KEY (record_id, revision)\n);\nCREATE TABLE $processed (job_id $revision PRIMARY KEY, record_id $revision NOT NULL, revision $revision NOT NULL);\n"
+    let scope_column = if project { "project_id $revision NOT NULL REFERENCES typeo_projects(id),\n    " } else { "" }
+    let index_column = if project { "project_id" } else { "owner" }
+    let file_schema = if attachments {
+        "CREATE TABLE typeo_attach_$name (id $key, record_id $revision NOT NULL REFERENCES $table(id), token TEXT NOT NULL UNIQUE REFERENCES typeo_uploads(token), filename TEXT NOT NULL, bytes BIGINT NOT NULL);\nCREATE INDEX typeo_attach_index_$name ON typeo_attach_$name(record_id, id);\n"
+    } else { "" }
+    let migration = "CREATE TABLE $table (\n    id $key,\n    ${scope_column}owner TEXT NOT NULL,\n    revision $revision NOT NULL$columns\n);\nCREATE INDEX $index ON $table($index_column, id);\nCREATE TABLE $audit (\n    record_id $revision NOT NULL REFERENCES $table(id),\n    revision $revision NOT NULL,\n    actor TEXT NOT NULL,\n    event TEXT NOT NULL,\n    PRIMARY KEY (record_id, revision)\n);\nCREATE TABLE $processed (job_id $revision PRIMARY KEY, record_id $revision NOT NULL, revision $revision NOT NULL);\n$file_schema"
     ResourceSources { action, migration }
 }
 
 fn generate_resource(args: Vec<str>) -> str needs { std.sys.Fs } fails { BuildError, std.sys.IoError, std.Malformed } {
-    let last = args.len()
-    let has_site = last >= 6 && args[last - 2] == "--site"
-    let site = if has_site { args[last - 1].clone() } else { "." }
+    let project = false
+    let attachments = false
+    let arguments: Vec<str> = []
+    for arg in args {
+        if arg == "--project" {
+            if project { fail BuildError { path: ".", message: "Specify --project once" } }
+            project = true
+        } else if arg == "--attachments" {
+            if attachments { fail BuildError { path: ".", message: "Specify --attachments once" } }
+            attachments = true
+        } else { arguments.push(arg.clone()) }
+    }
+    if attachments && !project { fail BuildError { path: ".", message: "--attachments requires --project" } }
+    let last = arguments.len()
+    if last < 4 { fail BuildError { path: ".", message: "Specify a resource name and at least one field" } }
+    let has_site = last >= 6 && arguments[last - 2] == "--site"
+    let site = if has_site { arguments[last - 1].clone() } else { "." }
     let end = if has_site { last - 2 } else { last }
-    let name = args[2].clone()
+    let name = arguments[2].clone()
     if !resource_identifier(name) || !is_slug(name.replace("_", "-")) || end <= 3 {
-        fail BuildError { path: site.clone(), message: "Use generate resource <lowercase_name> <field:type>... [--site <directory>]" }
+        fail BuildError { path: site.clone(), message: "Use generate resource <lowercase_name> <field:type>... [--site <directory>] [--project [--attachments]]" }
     }
     if !std.sys.Fs.exists(site)? || std.sys.Fs.stat(site)?.kind != std.sys.FileKind.Dir {
         fail BuildError { path: site.clone(), message: "Choose an existing site directory" }
     }
-    let fields = resource_fields(args[3..end].to_vec(), site)?
+    let fields = resource_fields(arguments[3..end].to_vec(), site, project)?
     let postgres = migration_directory(site)? != std.path.join(site, "migrations")
     let slug = name.replace("_", "-")
     let actions = std.path.join(site, "src/actions")
@@ -141,15 +184,21 @@ fn generate_resource(args: Vec<str>) -> str needs { std.sys.Fs } fails { BuildEr
     errdefer {
         try { std.sys.Fs.remove_tree(action)? } catch { std.sys.IoError { .. } => {} }
     }
-    let sources = resource_sources(name, fields, postgres)
+    let sources = resource_sources(name, fields, postgres, project, attachments)
     let package = if postgres { POSTGRES_PACKAGE.replace("\"tracker\"", "\"$slug\"").replace("tracker.main", "resource.main") }
         else { APP_PACKAGE.replace("\"notes\"", "\"$slug\"").replace("notes.main", "resource.main") }
+    let package = if attachments { package.replace("[.Stdio]", "[.Stdio, .Fs, .Random]") } else { package.clone() }
     let handler = if postgres { sources.action.replace("type_o_sqlite.", "type_o_postgres.") } else { sources.action.clone() }
     let worker = APP_WORKER.replace("namespace notes", "namespace resource").replace("std.NotFound }", "std.NotFound, type_o_routes.Error }")
     let worker = if postgres {
         worker.replace("type_o_sqlite.", "type_o_postgres.").replace("open(\".type-o-data/app.sqlite3\")", "open()")
     } else { worker.clone() }
+    let worker = if attachments {
+        worker.replace("49152", "524288").replace("needs { std.sys.Stdio } fails { std.sys.IoError, type_o_", "needs { std.sys.Stdio, std.sys.Fs, std.sys.Random } fails { std.sys.IoError, type_o_").replace("provide { type_o_", "provide { std.sys.Host, type_o_")
+    } else { worker.clone() }
     resource_database(action, postgres)?
+    if attachments { write_attachment_modules(action, postgres)? }
+    if project { std.sys.write_text(std.path.join(action, "project_policy.blood"), project_policy_sdk(postgres))? }
     write_job_sdk(action, postgres)?
     std.sys.write_text(std.path.join(action, "saved_job.blood"), RESOURCE_JOB_PAYLOAD)?
     let job = write_saved_job(site, slug, name, postgres)?
@@ -160,18 +209,36 @@ fn generate_resource(args: Vec<str>) -> str needs { std.sys.Fs } fails { BuildEr
     std.sys.write_text(std.path.join(action, "worker.blood"), worker)?
     std.sys.write_text(std.path.join(action, "type_o_forms.blood"), ACTION_CONTRACT_SUPPORT)?
     std.sys.write_text(std.path.join(action, "type_o_routes.blood"), ROUTE_SDK)?
-    std.sys.write_text(std.path.join(action, "action_contract.blood"), RESOURCE_CONTRACT.replace("__SLUG__", slug))?
+    let prefix = if project { "/projects/[project]" } else { "" }
+    let authenticated = if project { "true" } else { "false" }
+    let attachment_page = if attachments { ", type_o_forms.NamedPage { name: \"$slug-attachment\", path: \"$prefix/$slug/[id]/attachments/[file]/\" }" } else { "" }
+    let attachment_link = if attachments { ", \"$slug-attachment\"" } else { "" }
+    let upload_enabled = if attachments { "true" } else { "false" }
+    let contract = RESOURCE_CONTRACT.replace("__ATTACHMENT_PAGE__", attachment_page)
+        .replace("__ATTACHMENT_LINK__", attachment_link).replace("__ATTACHMENT_FLAG__", upload_enabled).replace("__SLUG__", slug).replace("__PREFIX__", prefix).replace("__AUTH__", authenticated)
+    std.sys.write_text(std.path.join(action, "action_contract.blood"), contract)?
     std.sys.write_text(std.path.join(action, "package.blood"), package)?
     let migration_name = "create_$name"
-    let down = "DELETE FROM typeo_jobs WHERE name = '$slug-saved';\nDROP TABLE typeo_processed_$name;\nDROP TABLE typeo_audit_$name;\nDROP TABLE type_o_$name;\n"
-    let suite = write_resource_request_test(site, slug, name, fields)?
+    let file_down = if attachments { r#"UPDATE typeo_uploads SET state = 'staged' WHERE token IN (SELECT token FROM __ATTACHMENT_TABLE__);
+INSERT INTO typeo_jobs (name, payload, max_attempts, available_at)
+SELECT 'typeo-attachment-cleanup', '{"token":"' || token || '"}', 5, 0 FROM __ATTACHMENT_TABLE__;
+DROP TABLE __ATTACHMENT_TABLE__;
+"#.replace("__ATTACHMENT_TABLE__", "typeo_attach_$name") } else { "" }
+    let down = "${file_down}DELETE FROM typeo_jobs WHERE name = '$slug-saved';\nDROP TABLE typeo_processed_$name;\nDROP TABLE typeo_audit_$name;\nDROP TABLE type_o_$name;\n"
+    let suite = write_resource_request_test(site, slug, name, fields, project, attachments)?
     errdefer {
         try { std.sys.Fs.remove_tree(suite)? } catch { std.sys.IoError { .. } => {} }
     }
+    let policy = if project { project_policy_migration(site)? } else { "" }
     let queue = queue_migration(site)?
+    let storage = if attachments { attachment_migration(site)? } else { "" }
+    let cleanup = if attachments { write_attachment_cleanup(site, postgres)? } else { "" }
     let migration_paths = write_generated_migration(site, migration_name, sources.migration, .Some(down))?
     let queue_paths = if queue.is_empty() { "" } else { "$queue\n" }
-    "$action\n$job\n$queue_paths$migration_paths\n$suite"
+    let policy_paths = if policy.is_empty() { "" } else { "$policy\n" }
+    let attachments_paths = if storage.is_empty() { "" } else { "$storage\n" }
+    let cleanup_path = if cleanup.is_empty() { "" } else { "$cleanup\n" }
+    "$action\n$job\n$cleanup_path$policy_paths$queue_paths$attachments_paths$migration_paths\n$suite"
 }
 
 const RESOURCE_CONTRACT: str = r#"namespace type_o_action
@@ -179,15 +246,16 @@ const RESOURCE_CONTRACT: str = r#"namespace type_o_action
 pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
     let contract = type_o_forms.Contract {
         named_pages: [
-            type_o_forms.NamedPage { name: "__SLUG__-list", path: "/__SLUG__/" },
-            type_o_forms.NamedPage { name: "__SLUG__-detail", path: "/__SLUG__/[id]/" },
+            type_o_forms.NamedPage { name: "__SLUG__-list", path: "__PREFIX__/__SLUG__/" },
+            type_o_forms.NamedPage { name: "__SLUG__-detail", path: "__PREFIX__/__SLUG__/[id]/" }__ATTACHMENT_PAGE__,
         ],
-        route_links: ["__SLUG__-list", "__SLUG__-detail"],
+        route_links: ["__SLUG__-list", "__SLUG__-detail"__ATTACHMENT_LINK__],
         execution: "worker",
         response: "page",
         fragments: true,
         live_queries: true,
-        authenticated: false,
+        authenticated: __AUTH__,
+        attachments: __ATTACHMENT_FLAG__,
         fields: (resource.Input {}).fields_json(),
     }
     std.sys.Stdio.write_out(std.json.encode(contract))?
@@ -205,6 +273,8 @@ pub struct Input {
     @type_o_forms.Fields(context) read: bool = false,
     @type_o_forms.Fields(context) actor: str = "",
     @type_o_forms.Fields(context) routes: Vec<type_o_routes.Route> = [],
+__PROJECT_INPUT__
+__ATTACHMENT_IN__
     @type_o_forms.Fields(path, max_bytes: 19) id: u64 = std.u64.MAX,
     @type_o_forms.Fields(query, max_bytes: 19) before: u64 = 0,
     @type_o_forms.Fields(max_bytes: 19) record: u64 = 0,
@@ -215,6 +285,7 @@ __INPUT_FIELDS__
 @derive(std.Json, type_o_sqlite.Model)
 struct Record {
     id: i64 = 0,
+__SCOPE_MODEL__
     @type_o_sqlite.Model(immutable) owner: str = "",
     revision: i64 = 1,
 __MODEL_FIELDS__
@@ -225,6 +296,7 @@ struct Page {
     status: u64 = 200,
     html: str = "",
     location: str = "",
+__ATTACHMENT_OUT__
 }
 
 fn escape(value: str) -> str {
@@ -235,12 +307,31 @@ fn document(body: str) -> str {
     "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>$LABEL</title><main>$body</main></html>"
 }
 
-fn detail_url(routes: Vec<type_o_routes.Route>, id: i64) -> str fails { type_o_routes.Error } {
-    type_o_routes.url(routes, "__SLUG__-detail", [type_o_routes.Value { name: "id", value: "$id" }])?
+struct ResourceScope {
+    project: i64 = 0,
+    editable: bool,
+    creatable: bool,
+    allowed: bool,
+    filter: type_o_sqlite.ModelFilter,
+    predicate: type_o_sqlite.ModelPredicate,
 }
 
-fn redirect(routes: Vec<type_o_routes.Route>, id: i64) -> Page fails { type_o_routes.Error } {
-    Page { status: 303, location: detail_url(routes, id)? }
+__SCOPE_SOURCE__
+__ATTACHMENT_SOURCE__
+
+fn route_values(scope: ResourceScope) -> Vec<type_o_routes.Value> {
+    if scope.project == 0 { return [] }
+    [type_o_routes.Value { name: "project", value: "${scope.project}" }]
+}
+
+fn detail_url(routes: Vec<type_o_routes.Route>, scope: ResourceScope, id: i64) -> str fails { type_o_routes.Error } {
+    let values = route_values(scope)
+    values.push(type_o_routes.Value { name: "id", value: "$id" })
+    type_o_routes.url(routes, "__SLUG__-detail", values)?
+}
+
+fn redirect(routes: Vec<type_o_routes.Route>, scope: ResourceScope, id: i64) -> Page fails { type_o_routes.Error } {
+    Page { status: 303, location: detail_url(routes, scope, id)? }
 }
 
 fn field_html(key: str, field: str, label: str, value: str, control: str, issues: Vec<type_o_sqlite.ModelIssue>) -> str {
@@ -259,9 +350,12 @@ fn field_html(key: str, field: str, label: str, value: str, control: str, issues
     html
 }
 
-fn form(input: Input, record: i64, revision: i64, issues: Vec<type_o_sqlite.ModelIssue> = []) -> str {
+fn form(input: Input, scope: ResourceScope, record: i64, revision: i64, issues: Vec<type_o_sqlite.ModelIssue> = []) -> str {
     let button = if record == 0 { "Create" } else { "Save" }
     let body = "<form method=\"post\" action=\"/_actions/__SLUG__\"><input type=\"hidden\" name=\"record\" value=\"$record\"><input type=\"hidden\" name=\"revision\" value=\"$revision\">"
+    if scope.project > 0 {
+        body.push("<input type=\"hidden\" name=\"board\" value=\"${scope.project}\">")
+    }
 __FORM_FIELDS__
     body.push("<button>$button</button></form>")
     body
@@ -281,34 +375,30 @@ __VALIDATION__
     issues
 }
 
-fn save(db: type_o_sqlite.Connection, record: Record, filters: Vec<type_o_sqlite.ModelFilter> = []) -> Result<Option<Record>, Vec<type_o_sqlite.ModelIssue>> needs { type_o_sqlite.Native } fails { type_o_sqlite.Error } {
-    type_o_sqlite.transaction(db) { connection =>
-        try {
-            let created = record.id == 0
-            let outcome: Result<Option<Record>, Vec<type_o_sqlite.ModelIssue>> = if created {
-                match type_o_sqlite.insert_validated(connection, TABLE, record, validate_record)? {
-                    .Ok(saved) => .Ok(.Some(saved)),
-                    .Err(issues) => .Err(issues),
-                }
-            } else {
-                type_o_sqlite.update_validated(connection, TABLE, record, validate_record, filters)?
-            }
-            if outcome is .Ok(.Some(saved)) {
-                let _ = type_o_sqlite.enqueue(connection,
-                    type_o_sqlite.Job<type_o_resource_job.Saved> { name: "__SLUG__-saved" },
-                    type_o_resource_job.Saved { record_id: saved.id, revision: saved.revision })?
-                let event = if created { "created" } else { "edited" }
-                type_o_sqlite.execute(connection, "INSERT INTO $AUDIT (record_id, revision, actor, event) VALUES ($$1, $$2, $$3, $$4)", [
-                    .Integer { value: saved.id }, .Integer { value: saved.revision },
-                    .Text { value: saved.owner.clone() }, .Text { value: event },
-                ])?
-            }
-            .Ok(outcome)
-        } catch { error => .Err(error) }
-    }?
+fn save(db: type_o_sqlite.Connection, record: Record, actor: str, filters: Vec<type_o_sqlite.ModelFilter> = []) -> Result<Option<Record>, Vec<type_o_sqlite.ModelIssue>> needs { type_o_sqlite.Native } fails { type_o_sqlite.Error } {
+    let created = record.id == 0
+    let outcome: Result<Option<Record>, Vec<type_o_sqlite.ModelIssue>> = if created {
+        match type_o_sqlite.insert_validated(db, TABLE, record, validate_record)? {
+            .Ok(saved) => .Ok(.Some(saved)),
+            .Err(issues) => .Err(issues),
+        }
+    } else {
+        type_o_sqlite.update_validated(db, TABLE, record, validate_record, filters)?
+    }
+    if outcome is .Ok(.Some(saved)) {
+        let _ = type_o_sqlite.enqueue(db,
+            type_o_sqlite.Job<type_o_resource_job.Saved> { name: "__SLUG__-saved" },
+            type_o_resource_job.Saved { record_id: saved.id, revision: saved.revision })?
+        let event = if created { "created" } else { "edited" }
+        type_o_sqlite.execute(db, "INSERT INTO $AUDIT (record_id, revision, actor, event) VALUES ($$1, $$2, $$3, $$4)", [
+            .Integer { value: saved.id }, .Integer { value: saved.revision },
+            .Text { value: actor.clone() }, .Text { value: event },
+        ])?
+    }
+    outcome
 }
 
-fn render_list(db: type_o_sqlite.Connection, input: Input, issues: Vec<type_o_sqlite.ModelIssue> = []) -> Page needs { type_o_sqlite.Native } fails { type_o_sqlite.Error, type_o_routes.Error } {
+fn render_list(db: type_o_sqlite.Connection, input: Input, scope: ResourceScope, issues: Vec<type_o_sqlite.ModelIssue> = []) -> Page needs { type_o_sqlite.Native } fails { type_o_sqlite.Error, type_o_routes.Error } {
     if input.before > std.i64.MAX.to_u64() {
         return Page { status: 422, html: document("<h1>Record cursor is out of range</h1>") }
     }
@@ -318,21 +408,21 @@ fn render_list(db: type_o_sqlite.Connection, input: Input, issues: Vec<type_o_sq
         .Some(type_o_sqlite.ModelCursor { order: order.clone(), key: .Integer { value: id }, id })
     }
     let page = type_o_sqlite.query_models(db, TABLE, Record {}, type_o_sqlite.ModelQuery {
-        filters: [type_o_sqlite.ModelPredicate { column: "owner", value: .Text { value: input.actor.clone() } }],
+        filters: [scope.predicate.clone()],
         order,
         after,
     })?
     let body = "<h1>$LABEL</h1>"
-    body.push(form(input, 0, 0, issues))
+    if scope.creatable { body.push(form(input, scope, 0, 0, issues)) }
     body.push("<ul>")
     for record in page.rows {
         __SUMMARY_READ__
-        let path = escape(detail_url(input.routes, record.id)?)
+        let path = escape(detail_url(input.routes, scope, record.id)?)
         body.push("<li><a href=\"$path\">$summary</a></li>")
     }
     body.push("</ul>")
     if input.before != 0 || page.next.is_some() {
-        let path = escape(type_o_routes.url(input.routes, "__SLUG__-list")?)
+        let path = escape(type_o_routes.url(input.routes, "__SLUG__-list", route_values(scope))?)
         body.push("<nav aria-label=\"Record pages\">")
         if input.before != 0 { body.push("<a href=\"$path\">Newest records</a> ") }
         if page.next is .Some(cursor) {
@@ -344,12 +434,20 @@ fn render_list(db: type_o_sqlite.Connection, input: Input, issues: Vec<type_o_sq
     Page { status: if issues.is_empty() { 200 } else { 422 }, html: document(body) }
 }
 
-fn render_edit(input: Input, current: Record, status: u64 = 200, issues: Vec<type_o_sqlite.ModelIssue> = []) -> Page fails { type_o_routes.Error } {
-    let path = escape(type_o_routes.url(input.routes, "__SLUG__-list")?)
+fn render_edit(db: type_o_sqlite.Connection, input: Input, scope: ResourceScope, current: Record, status: u64 = 200, issues: Vec<type_o_sqlite.ModelIssue> = []) -> Page needs { type_o_sqlite.Native__ATTACHMENT_EFFECTS__ } fails { type_o_routes.Error, type_o_sqlite.Error } {
+    let path = escape(type_o_routes.url(input.routes, "__SLUG__-list", route_values(scope))?)
     let id = current.id
-    let body = "<p><a href=\"$path\">$LABEL</a></p><h1>Edit $LABEL #$id</h1>"
+    let heading = if scope.editable { "Edit $LABEL" } else { LABEL.clone() }
+    let body = "<p><a href=\"$path\">$LABEL</a></p><h1>$heading #$id</h1>"
     if status == 409 { body.push("<p role=\"alert\">This record changed. Review your draft before saving again.</p>") }
-    body.push(form(input, current.id, current.revision, issues))
+    if scope.editable {
+        body.push(form(input, scope, current.id, current.revision, issues))
+    } else {
+        body.push("<dl>")
+__DETAIL_FIELDS__
+        body.push("</dl>")
+    }
+__RENDER_PANEL__
     Page { status, html: document(body) }
 }
 
@@ -359,45 +457,54 @@ __POPULATE__
     input
 }
 
-fn scoped(db: type_o_sqlite.Connection, input: Input) -> Page needs { type_o_sqlite.Native } fails { type_o_sqlite.Error, type_o_routes.Error } {
-    if input.read && input.id == std.u64.MAX { return render_list(db, input)? }
+fn scoped(db: type_o_sqlite.Connection, input: Input) -> Page needs { type_o_sqlite.Native__ATTACHMENT_EFFECTS__ } fails { type_o_sqlite.Error, type_o_routes.Error } {
+    let missing = Page { status: 404, html: document("<h1>Record not found</h1>") }
+    let .Some(scope) = resource_scope(db, input)? else { return missing }
+    if !scope.allowed { return Page { status: 403, html: document("<h1>Permission denied</h1>") } }
+    if input.read && input.id == std.u64.MAX { return render_list(db, input, scope)? }
     let key = if input.read { input.id } else { input.record }
     if (!input.read && key == 0) {
-        let record = match changes(Record { owner: input.actor.clone() }, input) {
+        let record = match changes(Record { __NEW_SCOPE__owner: input.actor.clone() }, input) {
             .Ok(value) => value,
-            .Err(issues) => return render_list(db, input, issues)?,
+            .Err(issues) => return render_list(db, input, scope, issues)?,
         }
-        match save(db, record)? {
-            .Ok(.Some(saved)) => return redirect(input.routes, saved.id)?,
-            .Err(issues) => return render_list(db, input, issues)?,
+        match save(db, record, input.actor)? {
+            .Ok(.Some(saved)) => return redirect(input.routes, scope, saved.id)?,
+            .Err(issues) => return render_list(db, input, scope, issues)?,
             .Ok(.None) => fail type_o_sqlite.Error { operation: "resource insert returned no record", code: 0 },
         }
     }
-    let missing = Page { status: 404, html: document("<h1>Record not found</h1>") }
     if key == 0 || key > std.i64.MAX.to_u64() { return missing }
-    let scope = type_o_sqlite.ModelFilter { column: "owner", value: .Text { value: input.actor.clone() } }
-    let .Some(current) = type_o_sqlite.find_model(db, TABLE, Record {}, key.to_i64(), [scope.clone()])? else { return missing }
-    if input.read { return render_edit(populate(current, input), current)? }
-    if input.revision != current.revision.to_u64() { return render_edit(input, current, 409)? }
+    let .Some(current) = type_o_sqlite.find_model(db, TABLE, Record {}, key.to_i64(), [scope.filter.clone()])? else { return missing }
+__DOWNLOAD__
+    if input.read { return render_edit(db, populate(current, input), scope, current)? }
+    if input.revision != current.revision.to_u64() { return render_edit(db, input, scope, current, 409)? }
     if current.revision == std.i64.MAX { return Page { status: 409, html: document("<h1>Record revision limit reached</h1>") } }
     let record = match changes(current, input) {
         .Ok(value) => value,
-        .Err(issues) => return render_edit(input, current, 422, issues)?,
+        .Err(issues) => return render_edit(db, input, scope, current, 422, issues)?,
     }
     let expected = type_o_sqlite.ModelFilter { column: "revision", value: .Integer { value: current.revision } }
     record.revision = current.revision + 1
-    match save(db, record, [scope.clone(), expected])? {
-        .Ok(.Some(saved)) => redirect(input.routes, saved.id)?,
-        .Err(issues) => render_edit(input, current, 422, issues)?,
+    match save(db, record, input.actor, [scope.filter.clone(), expected])? {
+        .Ok(.Some(saved)) => redirect(input.routes, scope, saved.id)?,
+        .Err(issues) => render_edit(db, input, scope, current, 422, issues)?,
         .Ok(.None) => {
-            let .Some(latest) = type_o_sqlite.find_model(db, TABLE, Record {}, key.to_i64(), [scope])? else { return missing }
-            render_edit(input, latest, 409)?
+            let .Some(latest) = type_o_sqlite.find_model(db, TABLE, Record {}, key.to_i64(), [scope.filter.clone()])? else { return missing }
+            render_edit(db, input, scope, latest, 409)?
         },
     }
 }
 
-fn handle(db: type_o_sqlite.Connection, input: Input) -> Page needs { type_o_sqlite.Native } fails { type_o_sqlite.Error, type_o_routes.Error } {
-    scoped(db, input)?
+fn handle(db: type_o_sqlite.Connection, input: Input) -> Page needs { type_o_sqlite.Native__ATTACHMENT_EFFECTS__ } fails { type_o_sqlite.Error, type_o_routes.Error } {
+__UPLOAD__
+    if input.read { return scoped(db, input)? }
+    type_o_sqlite.transaction(db) { connection =>
+        try { .Ok(scoped(connection, input)?) } catch {
+            type_o_sqlite.Error { operation, code } => .Err(type_o_sqlite.Error { operation, code }),
+            type_o_routes.Error { .. } => .Err(type_o_sqlite.Error { operation: "resolve resource route", code: 20 }),
+        }
+    }?
 }
 
 test "resource input or model rejects empty submissions" {

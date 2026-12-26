@@ -430,6 +430,7 @@ pub struct Contract {
     live_queries: bool = false,
     trace: bool = false,
     authenticated: bool = false,
+    attachments: bool = false,
     @std.Json(raw) fields: str,
 }
 
