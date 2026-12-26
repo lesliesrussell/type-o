@@ -17,3 +17,11 @@ Edit the public documentation in `website/src/` and `website/public/`.
 Run `./tools/build-docs.sh` to build it with type-o, check local links, and
 refresh the generated GitHub Pages files under `docs/`. Keep links and assets
 relative so the Pages site works under a repository path.
+
+Use [blood-lang.org](https://blood-lang.org/) as the visual reference for
+GitHub Pages. Keep the near-black ground, Blood red accents, condensed
+wordmark, monospace text, and flat documentation sections in the shared
+`website/public/manual.css` and `website/src/layouts/Docs.typo`. Use those
+same styles for new pages. When changing the shared design, compare the
+homepage and a documentation page against the Blood site at desktop and
+mobile widths.

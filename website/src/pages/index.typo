@@ -4,49 +4,53 @@ const title = "The full-stack web framework for Blood"
 const root = "./"
 ---
 <section class="hero" aria-labelledby="title">
-  <div class="hero-copy">
-    <p class="eyebrow">The web framework for Blood</p>
-    <h1 id="title">Build the whole app.</h1>
-    <p class="hero-description">Write routes, form actions, and database models in Blood. Use HTML and CSS for the interface. Type-o generates the browser glue for live updates and WebAssembly islands.</p>
-    <div class="hero-links">
-      <a class="button primary" href="./start/">Start building <span aria-hidden="true">↗</span></a>
-      <a class="button" href="./api/">API reference</a>
-    </div>
-  </div>
-  <aside class="launch-card" aria-labelledby="launch-title">
-    <div class="launch-top"><span class="prompt-mark" aria-hidden="true">⌘</span><h2 id="launch-title">Scaffold an app</h2></div>
+  <h1 class="wordmark" id="title"><span class="brand-mark" aria-hidden="true"></span>Type-o</h1>
+  <p class="hero-description">Build <strong class="stamp">full-stack apps</strong> in <a href="https://blood-lang.org/">Blood</a>. Write typed routes, forms, and database models. Use HTML and CSS for the interface.</p>
+  <p class="hero-description">Add <strong class="stamp">live updates</strong> with form responses and local interaction with Blood WebAssembly islands.</p>
+
+  <div class="launch-card">
+    <h2>Scaffold an app</h2>
     <pre><code><span class="command">blood</span> build --release -o type-o
 <span class="command">./type-o</span> new notebook app
 <span class="command">./type-o</span> dev notebook</code></pre>
-    <p>Notebook comes with SQLite, typed forms, search, and a persistent Blood worker.</p>
-  </aside>
-</section>
-
-<section class="capabilities" aria-labelledby="stack-title">
-  <h2 id="stack-title">One framework, from routes to runtime.</h2>
-  <div class="capability-grid">
-    <article><h3>Routes and views</h3><p>Build static pages from templates or serve requests through typed Blood routes and form actions.</p><a href="./api/#actions">Action contracts <span aria-hidden="true">↗</span></a></article>
-    <article><h3>Models and migrations</h3><p>Generate a resource from a field list, then run and reverse SQL migrations on SQLite or PostgreSQL.</p><a href="./api/#database">Database API <span aria-hidden="true">↗</span></a></article>
-    <article><h3>Browser interactions</h3><p>Update a page from a form response, or run local interaction logic in Blood WebAssembly.</p><a href="./api/#browser">Browser bindings <span aria-hidden="true">↗</span></a></article>
+    <p>Notebook includes SQLite, typed forms, search, and a persistent Blood worker.</p>
+  </div>
+  <div class="hero-links">
+    <a href="./start/">Get started <span aria-hidden="true">↗</span></a>
+    <a href="./api/">API reference <span aria-hidden="true">↗</span></a>
+    <a href="https://github.com/lesliesrussell/type-o">GitHub <span aria-hidden="true">↗</span></a>
   </div>
 </section>
 
-<section class="tracker-panel" aria-labelledby="tracker-title">
-  <div>
-    <p class="eyebrow">Reference application</p>
-    <h2 id="tracker-title">The team issue tracker.</h2>
-    <p>Sign in through an identity gateway, create an issue, and edit it from two sessions. Project roles control access. Revision checks stop a stale save from overwriting someone else’s work.</p>
-    <a href="./deploy/#team-tracker">Deploy the tracker <span aria-hidden="true">↗</span></a>
-  </div>
-  <dl class="tracker-details">
-    <div><dt>Application data</dt><dd>SQLite or PostgreSQL</dd></div>
-    <div><dt>Identity gateway</dt><dd>Caddy and Authelia</dd></div>
-    <div><dt>Issue activity</dt><dd>Live lists and DuckDB reports</dd></div>
+<section class="band" aria-labelledby="stack-title">
+  <h2 id="stack-title">Application stack</h2>
+  <dl class="ledger">
+    <div><dt><a href="./api/#actions">Routes and views <span aria-hidden="true">↗</span></a></dt><dd>Static templates, typed HTTP routes, and native form actions.</dd></div>
+    <div><dt><a href="./api/#database">Models and migrations <span aria-hidden="true">↗</span></a></dt><dd>Typed queries, transactional writes, and reversible migrations on SQLite and PostgreSQL.</dd></div>
+    <div><dt><a href="./api/#jobs">Background jobs <span aria-hidden="true">↗</span></a></dt><dd>Enqueue in the same transaction as a record write. Workers retry failures and recover expired leases.</dd></div>
+    <div><dt><a href="./reference/#attachments">Private attachments <span aria-hidden="true">↗</span></a></dt><dd>Upload and download files with project membership checks and durable cleanup.</dd></div>
+    <div><dt><a href="./api/#browser">Browser bindings <span aria-hidden="true">↗</span></a></dt><dd>Update a page from an action response or run interaction logic in Blood WebAssembly.</dd></div>
+    <div><dt><a href="./reference/#request-tests">Tests and releases <span aria-hidden="true">↗</span></a></dt><dd>Exercise real HTTP requests against disposable databases and <a href="./deploy/#release-check">check a release</a> before serving it.</dd></div>
   </dl>
 </section>
 
-<section class="project-status" aria-labelledby="status-title">
-  <h2 id="status-title">An early full-stack framework.</h2>
-  <p>Type-o is aimed at the same kind of work as Rails. Both type-o and Blood are young, and the framework has a smaller ecosystem and less production mileage. The tracker is a concrete example of what you can build and test today.</p>
-  <a href="https://github.com/lesliesrussell/type-o/blob/main/ROADMAP.md">View the roadmap <span aria-hidden="true">↗</span></a>
+<section class="band" aria-labelledby="tracker-title">
+  <h2 id="tracker-title">Team issue tracker</h2>
+  <div>
+    <p>Sign in through an identity gateway, create an issue, and edit it from two sessions. Project roles control access. Revision checks stop a stale save from overwriting someone else’s work.</p>
+    <a href="./deploy/#team-tracker">Deploy the tracker <span aria-hidden="true">↗</span></a>
+    <dl class="ledger tracker-details">
+      <div><dt>Application data</dt><dd>SQLite or PostgreSQL</dd></div>
+      <div><dt>Identity gateway</dt><dd>Caddy and Authelia</dd></div>
+      <div><dt>Issue activity</dt><dd>Live lists and DuckDB reports</dd></div>
+    </dl>
+  </div>
+</section>
+
+<section class="band" aria-labelledby="status-title">
+  <h2 id="status-title">Project status</h2>
+  <div>
+    <p>Type-o is an early full-stack framework for the kinds of applications teams build with Rails. The tracker shows what you can build, test, and deploy today.</p>
+    <a href="https://github.com/lesliesrussell/type-o/blob/main/ROADMAP.md">View the roadmap <span aria-hidden="true">↗</span></a>
+  </div>
 </section>
