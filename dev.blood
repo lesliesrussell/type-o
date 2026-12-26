@@ -12,6 +12,7 @@ fn source_snapshot(site: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.I
     collect_sources(std.path.join(site, "config"), true, mut snapshot)?
     collect_sources(std.path.join(site, "public"), false, mut snapshot)?
     collect_sources(std.path.join(site, "site.url"), false, mut snapshot)?
+    collect_sources(std.path.join(site, "workspace.blood"), false, mut snapshot)?
     collect_sources(std.path.join(site, "assets.json"), false, mut snapshot)?
     collect_sources(std.path.join(site, "migrations"), false, mut snapshot)?
     snapshot.sort()

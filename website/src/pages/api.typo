@@ -35,7 +35,7 @@ const root = "../"
           <tr><td><code>check [site]</code></td><td>Check local links and assets in the generated site.</td></tr>
           <tr><td><code>routes [site] [--json]</code></td><td>List canonical HTML pages, GET and HEAD action routes, and POST handlers from an existing build. Includes action execution mode, authentication, and shadowed static pages.</td></tr>
           <tr><td><code>routes --sdk</code></td><td>Print the standalone Blood module for generating named URLs.</td></tr>
-          <tr><td><code>test [site]</code></td><td>Run the site’s Blood action tests and isolated HTTP request packages.</td></tr>
+          <tr><td><code>test [site]</code></td><td>Run Blood action and shared module tests, plus isolated HTTP request packages.</td></tr>
           <tr><td><code>test --sdk</code></td><td>Print the Blood request helper. Use <code>routes --sdk</code> for its named-route dependency.</td></tr>
           <tr><td><code>dev [site] [port]</code></td><td>Apply migrations, build, and rebuild when watched files change on a request.</td></tr>
           <tr><td><code>preview [site] [port]</code></td><td>Serve the existing build for local inspection.</td></tr>

@@ -42,15 +42,23 @@ fn write_resource_request_test(site: str, slug: str, name: str, fields: Vec<Gene
     } else { "" }
     let project_form = if project { r#"        fields.push(type_o_request.Field { name: "board", value: "11" })"# } else { "" }
     let file_form = if attachments { r#"        assert type_o_request.get(client, detail)?.body.contains("multipart/form-data")"# } else { "" }
-    let source = RESOURCE_REQUEST_TEST.replace("__ATTACHMENT_FORM__", file_form).replace("__POLICY_SETUP__", setup).replace("__POLICY_ASSERTIONS__", policy)
+    let module_name = if project { "typeo_request_$name" } else { "resource_request" }
+    let expected_model = if project {
+        "        let expected_record = typeo_model_$name.Record { id: id.to_i64(), project_id: 11 }\n        assert created_jobs[0].record_id == expected_record.id && created_jobs[0].revision == expected_record.revision"
+    } else { "        assert created_jobs[0].record_id == id.to_i64() && created_jobs[0].revision == 1" }
+    let source = RESOURCE_REQUEST_TEST.replace("__EXPECTED_MODEL__", expected_model).replace("namespace resource_request", "namespace $module_name").replace("__ATTACHMENT_FORM__", file_form).replace("__POLICY_SETUP__", setup).replace("__POLICY_ASSERTIONS__", policy)
         .replace("__PROJECT_FORM__", project_form).replace("__EDIT_ACTOR__", if project { "peer_editor" } else { "client" }).replace("__SLUG__", slug).replace("__FIELDS__", body)
         .replace("__RECORD_TABLE__", "type_o_$name").replace("__AUDIT_TABLE__", "typeo_audit_$name")
         .replace("__PROCESSED_TABLE__", "typeo_processed_$name").replace("__FIELD__", field).replace("__INVALID__", draft).replace("__CHANGED__", changed).replace("__MESSAGE__", message)
-    std.sys.write_text(std.path.join(suite, "package.blood"), "Package { name: \"request_$name\" }\n")?
-    std.sys.write_text(std.path.join(suite, "request_sdk.blood"), REQUEST_TEST_SDK)?
-    std.sys.write_text(std.path.join(suite, "route_sdk.blood"), ROUTE_SDK)?
+    let package = if project { shared_member_package("request_$name", "", true) }
+        else { "Package { name: \"request_$name\" }\n" }
+    std.sys.write_text(std.path.join(suite, "package.blood"), package)?
+    if !project {
+        std.sys.write_text(std.path.join(suite, "request_sdk.blood"), REQUEST_TEST_SDK)?
+        std.sys.write_text(std.path.join(suite, "route_sdk.blood"), ROUTE_SDK)?
+        std.sys.write_text(std.path.join(suite, "saved_job.blood"), RESOURCE_JOB_PAYLOAD)?
+    }
     std.sys.write_text(std.path.join(suite, "resource_test.blood"), source)?
-    std.sys.write_text(std.path.join(suite, "saved_job.blood"), RESOURCE_JOB_PAYLOAD)?
     suite
 }
 
@@ -86,7 +94,8 @@ __ATTACHMENT_FORM__
         let state = "SELECT revision, \"__FIELD__\" FROM __RECORD_TABLE__ WHERE id = $id"
         let audit = "SELECT event FROM __AUDIT_TABLE__ WHERE record_id = $id ORDER BY revision"
         let created_jobs = type_o_request.queued_payloads<type_o_resource_job.Saved>("__SLUG__-saved")?
-        assert created_jobs.len() == 1 && created_jobs[0].record_id == id.to_i64() && created_jobs[0].revision == 1
+        assert created_jobs.len() == 1
+__EXPECTED_MODEL__
         let initial = type_o_request.sql(state)?
         assert initial.starts_with("1|") && type_o_request.sql(audit)? == "created"
 

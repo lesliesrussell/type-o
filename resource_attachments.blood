@@ -9,7 +9,7 @@ fn attachment_url(routes: Vec<type_o_routes.Route>, scope: ResourceScope, id: i6
     type_o_routes.url(routes, "__SLUG__-attachment", values)?
 }
 
-fn attachment_panel(db: type_o_sqlite.Connection, input: Input, scope: ResourceScope, record: Record) -> str needs { type_o_sqlite.Native } fails { type_o_sqlite.Error, type_o_routes.Error } {
+fn attachment_panel(db: type_o_sqlite.Connection, input: Input, scope: ResourceScope, record: __RECORD__) -> str needs { type_o_sqlite.Native } fails { type_o_sqlite.Error, type_o_routes.Error } {
     let body = "<section><h2>Attachments</h2><ul>"
     let rows = type_o_sqlite.query(db, "SELECT id, filename FROM $ATTACHMENTS WHERE record_id = $$1 ORDER BY id",
         [.Integer { value: record.id }])?
@@ -27,7 +27,7 @@ fn attachment_panel(db: type_o_sqlite.Connection, input: Input, scope: ResourceS
     body
 }
 
-fn attachment_download(db: type_o_sqlite.Connection, record: Record, file: u64) -> Page needs { type_o_sqlite.Native, std.sys.Fs } fails { type_o_sqlite.Error } {
+fn attachment_download(db: type_o_sqlite.Connection, record: __RECORD__, file: u64) -> Page needs { type_o_sqlite.Native, std.sys.Fs } fails { type_o_sqlite.Error } {
     let missing = Page { status: 404, html: document("<h1>Attachment not found</h1>") }
     if file == 0 || file > std.i64.MAX.to_u64() { return missing }
     let rows = type_o_sqlite.query(db, "SELECT filename, token, bytes FROM $ATTACHMENTS WHERE id = $$1 AND record_id = $$2",
@@ -42,7 +42,7 @@ fn attachment_download(db: type_o_sqlite.Connection, record: Record, file: u64) 
 
 struct AttachmentTarget {
     scope: ResourceScope,
-    record: Record,
+    record: __RECORD__,
 }
 
 fn attachment_target(db: type_o_sqlite.Connection, input: Input) -> Result<AttachmentTarget, Page> needs { type_o_sqlite.Native } fails { type_o_sqlite.Error } {
@@ -52,7 +52,7 @@ fn attachment_target(db: type_o_sqlite.Connection, input: Input) -> Result<Attac
         return .Err(Page { status: 403, html: document("<h1>Permission denied</h1>") })
     }
     if input.record == 0 || input.record > std.i64.MAX.to_u64() { return .Err(missing) }
-    let .Some(record) = type_o_sqlite.find_model(db, TABLE, Record {}, input.record.to_i64(), [scope.filter.clone()])? else {
+    let .Some(record) = type_o_sqlite.find_model(db, TABLE, __RECORD__ {}, input.record.to_i64(), [scope.filter.clone()])? else {
         return .Err(missing)
     }
     .Ok(AttachmentTarget { scope, record })

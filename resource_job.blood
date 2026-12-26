@@ -6,7 +6,7 @@ fn job_source(source: str, postgres: bool) -> str {
     } else { source.clone() }
 }
 
-fn write_saved_job(site: str, slug: str, name: str, postgres: bool) -> str needs { std.sys.Fs } fails { BuildError, std.sys.IoError } {
+fn write_saved_job(site: str, slug: str, name: str, postgres: bool, shared: bool) -> str needs { std.sys.Fs } fails { BuildError, std.sys.IoError } {
     let directory = std.path.join(site, "src/jobs")
     std.sys.Fs.make_dir_all(directory)?
     let path = std.path.join(directory, "$slug-saved")
@@ -15,13 +15,17 @@ fn write_saved_job(site: str, slug: str, name: str, postgres: bool) -> str needs
     errdefer {
         try { std.sys.Fs.remove_tree(path)? } catch { std.sys.IoError { .. } => {} }
     }
-    write_database_adapter(path, postgres)?
-    let package = if postgres { POSTGRES_PACKAGE.replace("\"tracker\"", "\"$name-saved\"").replace("tracker.main", "resource_job.main") }
+    let module_name = if shared { "typeo_saved_$name" } else { "resource_job" }
+    let package = if shared { shared_member_package("$name-saved", "$module_name.main", false) }
+        else if postgres { POSTGRES_PACKAGE.replace("\"tracker\"", "\"$name-saved\"").replace("tracker.main", "resource_job.main") }
         else { APP_PACKAGE.replace("\"notes\"", "\"$name-saved\"").replace("notes.main", "resource_job.main") }
     std.sys.write_text(std.path.join(path, "package.blood"), package)?
-    std.sys.write_text(std.path.join(path, "handler_sdk.blood"), JOB_HANDLER_SDK)?
-    std.sys.write_text(std.path.join(path, "saved_job.blood"), RESOURCE_JOB_PAYLOAD)?
-    std.sys.write_text(std.path.join(path, "main.blood"), job_source(RESOURCE_JOB_HANDLER, postgres).replace("__TABLE__", "typeo_processed_$name"))?
+    if !shared {
+        write_database_adapter(path, postgres)?
+        std.sys.write_text(std.path.join(path, "handler_sdk.blood"), JOB_HANDLER_SDK)?
+        std.sys.write_text(std.path.join(path, "saved_job.blood"), RESOURCE_JOB_PAYLOAD)?
+    }
+    std.sys.write_text(std.path.join(path, "main.blood"), job_source(RESOURCE_JOB_HANDLER, postgres).replace("namespace resource_job", "namespace $module_name").replace("__TABLE__", "typeo_processed_$name"))?
     path
 }
 

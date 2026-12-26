@@ -10,7 +10,7 @@ Usage
   type-o routes [site-directory] [--json]     List compiled pages and actions
   type-o routes --sdk                         Print the Blood named-route helper
   type-o test --sdk                           Print the Blood request test helper
-  type-o test [site-directory]                 Run Blood action and HTTP request tests
+  type-o test [site-directory]                 Run Blood action, shared, and HTTP request tests
   type-o jobs --sdk sqlite|postgres|handler   Print a Blood job SDK
   type-o jobs work [site-directory] [--once]  Run the durable job worker
   type-o policies --sdk sqlite|postgres       Print the Blood project policy SDK
@@ -177,8 +177,10 @@ pub fn main() -> u8 {
                 return 0
             }
             if command == "test" {
-                let tested = test_actions(site)?
+                let tested = test_packages(std.path.join(site, "src/actions"))?
                 std.sys.Stdio.write_out("Tested $tested action package(s).\n")?
+                let modules = test_packages(std.path.join(site, "src/shared"))?
+                if modules > 0 { std.sys.Stdio.write_out("Tested $modules shared package(s).\n")? }
                 let suites = test_requests(site)?
                 if suites > 0 { std.sys.Stdio.write_out("Tested $suites request package(s).\n")? }
                 return 0

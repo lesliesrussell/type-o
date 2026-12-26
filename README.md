@@ -92,6 +92,17 @@ The generated request suite verifies both roles, cross-project isolation,
 scoped pagination, and transactional denial. See the
 [project authorization guide](https://lesliesrussell.github.io/type-o/reference/#project-authorization).
 
+## Share a Blood definition across the app
+
+Generated project resources use a Blood workspace. Models, project policies,
+and job payloads live in `src/shared/app/`, and actions, workers, and request
+tests depend on that package. A change to the attachment cleanup payload is
+checked at the producer and worker when they build.
+
+Commit `workspace.blood` and `src/shared/` with the app. See the
+[shared modules guide](https://lesliesrussell.github.io/type-o/reference/#shared-modules)
+for local dependencies and the release workflow.
+
 ## Attach files to project records
 
 ```sh

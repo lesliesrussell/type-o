@@ -82,7 +82,7 @@ fn test_server_url(mut server: std.sys.IoChild, path: str, origin: str) -> str f
     fail BuildError { path: path.clone(), message: "Request test server did not publish a loopback address" }
 }
 
-fn request_tests_at(site: str, suite: str, executable: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys.Random } fails { BuildError, std.sys.IoError, std.Malformed } {
+fn request_tests_at(site: str, suite: str, name: str, executable: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys.Random } fails { BuildError, std.sys.IoError, std.Malformed } {
     let nonce = request_id_prefix()?
     let folder = "/tmp/type-o-requests-$nonce"
     std.sys.Fs.create_dir_mode(folder, 448u32)?
@@ -95,13 +95,19 @@ fn request_tests_at(site: str, suite: str, executable: str) needs { std.sys.Fs, 
         }
     }
     let app = std.path.join(folder, "app")
-    let tests = std.path.join(folder, "tests")
-    copy_request_inputs(suite, tests)?
+    let tests = std.path.join(std.path.join(app, REQUEST_TEST_DIR), name)
+    let workspace = std.path.join(site, "workspace.blood")
+    if std.sys.Fs.exists(workspace)? {
+        // Blood resolves path dependencies through workspace membership.
+        copy_request_inputs(std.path.join(site, REQUEST_TEST_DIR), std.path.join(app, REQUEST_TEST_DIR))?
+    } else {
+        copy_request_inputs(suite, tests)?
+    }
     for name in ["src", "public", "migrations", "config"] {
         let input = std.path.join(site, name)
         if std.sys.Fs.exists(input)? { copy_request_inputs(input, std.path.join(app, name))? }
     }
-    for name in ["site.url", "assets.json"] {
+    for name in ["site.url", "assets.json", "workspace.blood"] {
         let input = std.path.join(site, name)
         if std.sys.Fs.exists(input)? {
             let _ = std.sys.Fs.copy_file(input, std.path.join(app, name))?
@@ -155,13 +161,15 @@ fn request_tests_at(site: str, suite: str, executable: str) needs { std.sys.Fs, 
     env.push("TYPE_O_TEST_DATABASE=${if postgres { "postgres" } else { "sqlite" }}")
     env.push("TYPE_O_TEST_EXE=$executable")
     env.push("TYPE_O_TEST_SITE=${app}")
-    let report = try { request_test_run("blood", ["test", "--json"], env, tests)? } catch {
+    let targets = local_test_targets(tests, .Some(env.clone()))?
+    if targets.is_empty() { fail BuildError { path: suite.clone(), message: "No tests defined in this request package" } }
+    let args: Vec<str> = ["test", "--json"]
+    for target in targets { args.push(target.clone()) }
+    let report = try { request_test_run("blood", args, env, tests)? } catch {
         BuildError { message, .. } => fail BuildError { path: suite.clone(), message },
         _ => ?,
     }
-    let summary = try { std.json.decode<ActionTestSummary>(report)? } catch {
-        std.json.Bad { .. } => fail BuildError { path: suite.clone(), message: "Invalid Blood request test report" }
-    }
+    let summary = decode_test_report(report, suite)?
     std.sys.Stdio.write_out("$suite: ${summary.passed} request test(s) passed\n")?
 }
 
@@ -179,7 +187,7 @@ fn test_requests(site: str) -> u64 needs { std.sys.Fs, std.sys.Process, std.sys.
         let program = std.os.argv0_bytes().unwrap_or(std.bytes.Bytes.new()).to_str() ?? "type-o"
         let executable = if program.contains("/") { std.sys.Fs.resolve(program)? }
             else { std.sys.which(program, .AllowScripts) ?? program }
-        request_tests_at(site, suite, executable)?
+        request_tests_at(site, suite, entry.name, executable)?
         count += 1
     }
     count

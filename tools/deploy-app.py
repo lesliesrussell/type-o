@@ -174,10 +174,10 @@ class Deployment:
             if args.command == "deploy":
                 if (args.source / "migrations/postgres").exists():
                     raise ValueError("PostgreSQL releases require a separate database migration and backup workflow")
-                for name in ("src", "migrations", "public", "site.url", "assets.json", "config"):
+                for name in ("src", "migrations", "public", "site.url", "assets.json", "config", "tests", "workspace.blood"):
                     source = args.source / name
                     if source.is_dir():
-                        shutil.copytree(source, candidate / name)
+                        shutil.copytree(source, candidate / name, ignore=shutil.ignore_patterns(".blood", ".git"))
                     elif source.is_file():
                         shutil.copy2(source, candidate / name)
                 if not (candidate / "migrations").is_dir():

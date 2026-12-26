@@ -71,7 +71,14 @@ fn build_actions(source: str, output: str) -> bool needs { std.sys.Fs, std.sys.P
             }
             let staging = std.sys.Fs.resolve(std.path.parent(output) ?? ".")?
             let describe = std.path.join(staging, action_filename("describe-${entry.name}"))
-            compile_action(package_dir, describe, "type_o_action.main")?
+            let contract_source = try { std.sys.Fs.read_text(contract_path)? } catch {
+                std.Malformed { .. } => fail BuildError { path: contract_path.clone(), message: "Expected UTF-8 action contract" },
+                _ => ?,
+            }
+            let module_name = "typeo_contract_${entry.name.replace("-", "_")}"
+            let contract_entry = if (contract_source.lines().get(0) ?? "").trim() == "namespace $module_name" { "$module_name.main" }
+                else { "type_o_action.main" }
+            compile_action(package_dir, describe, contract_entry)?
             let command = std.sys.command(describe)
             command.cwd = package_dir.clone()
             command.timeout_ns = 3000000000
@@ -144,40 +151,73 @@ struct TestRefusal {
 }
 
 @derive(std.Json)
+struct ListedTest {
+    name: str,
+    depth: u64,
+    reason: str,
+}
+
+@derive(std.Json)
 struct ActionTestSummary {
     passed: u64,
     failed: u64,
     refusals: Vec<TestRefusal>,
+    choices: Vec<ListedTest> = [],
 }
 
-fn test_actions(site: str) -> u64 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { BuildError, std.sys.IoError } {
-    let source = std.path.join(site, "src/actions")
+fn decode_test_report(output: str, directory: str) -> ActionTestSummary fails { BuildError } {
+    try { std.json.decode<ActionTestSummary>(output)? } catch {
+        std.json.Bad { .. } => fail BuildError { path: directory.clone(), message: "Invalid Blood test report" },
+    }
+}
+
+fn local_test_targets(directory: str, env: Option<Vec<str>> = .None) -> Vec<str> needs { std.sys.Process } fails { BuildError, std.sys.IoError } {
+    let command = std.sys.command("blood")
+    command.cwd = directory.clone()
+    command.env = env.clone()
+    command.args = ["test", ".", "--list", "--json"]
+    let output = try { std.sys.Process.run(command)? } catch {
+        std.sys.Nonzero { output } => {
+            let report = std.json.decode<ActionTestSummary>(output.stdout) ?? ActionTestSummary {
+                passed: 0, failed: 0, refusals: [],
+            }
+            if report.refusals.len() == 1 && report.refusals[0].why == "no matching tests" { return [] }
+            fail BuildError { path: directory.clone(), message: "${output.stdout.trim()}\n${output.stderr.trim()}" }
+        },
+        _ => ?
+    }
+    let report = decode_test_report(output.stdout, directory)?
+    let names: Vec<str> = []
+    for choice in report.choices {
+        // Blood's directory selector can also find callers in sibling packages.
+        if choice.depth == 0 && choice.reason == "Direct" { names.push(choice.name.clone()) }
+    }
+    names
+}
+
+fn test_packages(source: str) -> u64 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { BuildError, std.sys.IoError } {
     if !std.sys.Fs.exists(source)? { return 0 }
     let count = 0u64
     for entry in std.sys.Fs.list(source)? {
         if entry.kind != std.sys.FileKind.Dir || entry.name.starts_with(".") { continue }
         let package_dir = std.path.join(source, entry.name)
         if !std.sys.Fs.exists(std.path.join(package_dir, "package.blood"))? { continue }
+        let targets = local_test_targets(package_dir)?
+        if targets.is_empty() {
+            std.sys.Stdio.write_out("${entry.name}: no tests\n")?
+            continue
+        }
         let command = std.sys.command("blood")
         command.cwd = package_dir.clone()
         command.args = ["test", "--json"]
+        for target in targets { command.args.push(target.clone()) }
         let result = try { std.sys.Process.run(command)? } catch {
-            std.sys.Nonzero { output } => {
-                let summary = std.json.decode<ActionTestSummary>(output.stdout) ?? ActionTestSummary {
-                    passed: 0, failed: 0, refusals: [],
-                }
-                if summary.passed == 0 && summary.failed == 0 && summary.refusals.len() == 1 &&
-                    summary.refusals[0].why == "no matching tests" {
-                    std.sys.Stdio.write_out("${entry.name}: no tests\n")?
-                    continue
-                }
-                fail BuildError { path: package_dir.clone(), message: "${output.stdout.trim()}\n${output.stderr.trim()}" }
+            std.sys.Nonzero { output } => fail BuildError {
+                path: package_dir.clone(), message: "${output.stdout.trim()}\n${output.stderr.trim()}",
             },
             _ => ?
         }
-        let summary = try { std.json.decode<ActionTestSummary>(result.stdout)? } catch {
-            std.json.Bad { .. } => fail BuildError { path: package_dir.clone(), message: "Invalid Blood test report" }
-        }
+        let summary = decode_test_report(result.stdout, package_dir)?
         std.sys.Stdio.write_out("${entry.name}: ${summary.passed} passed\n")?
         count = count + 1
     }

@@ -9,29 +9,22 @@ fn attachment_migration(site: str) -> str needs { std.sys.Fs } fails { BuildErro
         .Some("DROP TABLE typeo_uploads;\n"), true)?
 }
 
-fn write_attachment_modules(path: str, postgres: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.write_text(std.path.join(path, "attachment_storage.blood"), job_source(ATTACHMENT_STORAGE, postgres).replace("__ATTACHMENT_LIMIT__", "$ATTACHMENT_LIMIT"))?
-    std.sys.write_text(std.path.join(path, "attachment_payload.blood"), ATTACHMENT_PAYLOAD)?
-}
-
 fn write_attachment_cleanup(site: str, postgres: bool) -> str needs { std.sys.Fs } fails { BuildError, std.sys.IoError } {
     let path = std.path.join(site, "src/jobs/$CLEANUP_JOB_NAME")
-    let marker = std.path.join(path, "attachment_payload.blood")
+    let marker = std.path.join(path, "package.blood")
+    let generated = std.path.join(path, ".type-o-cleanup")
     if std.sys.Fs.exists(path)? {
-        if std.sys.Fs.exists(marker)? { return "" }
+        if std.sys.Fs.exists(generated)? || std.sys.Fs.exists(std.path.join(path, "attachment_payload.blood"))? { return "" }
         fail BuildError { path: path.clone(), message: "The framework attachment cleanup job name is reserved" }
     }
     std.sys.Fs.create_dir_mode(path, 493u32)?
     errdefer {
         try { std.sys.Fs.remove_tree(path)? } catch { std.sys.IoError { .. } => {} }
     }
-    write_database_adapter(path, postgres)?
-    write_attachment_modules(path, postgres)?
-    let package = if postgres { POSTGRES_PACKAGE.replace("\"tracker\"", "\"$CLEANUP_JOB_NAME\"").replace("tracker.main", "attachment_cleanup.main") }
-        else { APP_PACKAGE.replace("\"notes\"", "\"$CLEANUP_JOB_NAME\"").replace("notes.main", "attachment_cleanup.main") }
-    std.sys.write_text(std.path.join(path, "package.blood"), package.replace("[.Stdio]", "[.Stdio, .Fs]"))?
-    std.sys.write_text(std.path.join(path, "handler_sdk.blood"), JOB_HANDLER_SDK)?
+    let package = shared_member_package(CLEANUP_JOB_NAME, "attachment_cleanup.main", false)
+    std.sys.write_text(marker, package.replace("[.Stdio]", "[.Stdio, .Fs]"))?
     std.sys.write_text(std.path.join(path, "main.blood"), job_source(ATTACHMENT_CLEANUP, postgres))?
+    std.sys.write_text(generated, "Type-O attachment cleanup job\n")?
     path
 }
 

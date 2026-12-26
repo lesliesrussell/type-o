@@ -1,0 +1,75 @@
+namespace type_o
+
+const SHARED_APP_DIR: str = "src/shared/app"
+const MANAGED_WORKSPACE_HEADER: str = "// Type-O workspace\nWorkspace {\n    members: [\n"
+const MANAGED_WORKSPACE_END: str = "    ]\n}\n"
+
+fn add_shared_members(site: str, members: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let path = std.path.join(site, "workspace.blood")
+    let lock = std.path.join(site, "src/shared/.workspace.lock")
+    std.sys.Fs.with_lock(lock, .Exclusive) {
+        let existing = if std.sys.Fs.exists(path)? { std.sys.Fs.read_text(path)? }
+            else { "$MANAGED_WORKSPACE_HEADER$MANAGED_WORKSPACE_END" }
+        if !existing.starts_with(MANAGED_WORKSPACE_HEADER) || !existing.ends_with(MANAGED_WORKSPACE_END) {
+            // User-owned workspaces declare their own members.
+            return
+        }
+        let updated = existing[0..existing.len() - MANAGED_WORKSPACE_END.len()].clone()
+        for member in members {
+            let line = "        \"$member\",\n"
+            if !updated.contains(line) { updated.push(line) }
+        }
+        updated.push(MANAGED_WORKSPACE_END)
+        if updated != existing || !std.sys.Fs.exists(path)? {
+            std.sys.Fs.write_atomic(path, std.bytes.of_str(updated).view_of())?
+        }
+    }?
+}
+
+fn write_shared_file(path: str, source: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(path)? { std.sys.write_text(path, source)? }
+}
+
+fn shared_application(site: str, postgres: bool, attachments: bool) -> str needs { std.sys.Fs } fails { BuildError, std.sys.IoError } {
+    let dir = std.path.join(site, SHARED_APP_DIR)
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.Fs.with_lock(std.path.join(site, "src/shared/.app.lock"), .Exclusive) {
+        let package = std.path.join(dir, "package.blood")
+        let adapter = if postgres { "postgres.blood" } else { "sqlite.blood" }
+        if !std.sys.Fs.exists(package)? {
+            resource_database(dir, postgres)?
+            write_job_sdk(dir, postgres)?
+            std.sys.write_text(std.path.join(dir, "project_policy.blood"), project_policy_sdk(postgres))?
+            std.sys.write_text(std.path.join(dir, "saved_job.blood"), RESOURCE_JOB_PAYLOAD)?
+            std.sys.write_text(std.path.join(dir, "route_sdk.blood"), ROUTE_SDK)?
+            std.sys.write_text(std.path.join(dir, "type_o_forms.blood"), ACTION_CONTRACT_SUPPORT)?
+            std.sys.write_text(std.path.join(dir, "job_handler_sdk.blood"), JOB_HANDLER_SDK)?
+            std.sys.write_text(std.path.join(dir, "request_sdk.blood"), REQUEST_TEST_SDK)?
+            let native = if postgres { POSTGRES_PACKAGE } else { APP_PACKAGE }
+            let manifest = native.replace("name: \"tracker\"", "name: \"typeo_app\"")
+                .replace("name: \"notes\"", "name: \"typeo_app\"").replace("    entry: \"tracker.main\"\n", "")
+                .replace("    entry: \"notes.main\"\n", "").replace("caps: [.Stdio]", "caps: []")
+            std.sys.write_text(package, manifest)?
+        } else if !std.sys.Fs.exists(std.path.join(dir, adapter))? {
+            fail BuildError { path: dir.clone(), message: "Shared application package must use the site's database adapter" }
+        }
+        if attachments {
+            write_shared_file(std.path.join(dir, "attachment_storage.blood"),
+                job_source(ATTACHMENT_STORAGE, postgres).replace("__ATTACHMENT_LIMIT__", "$ATTACHMENT_LIMIT"))?
+            write_shared_file(std.path.join(dir, "attachment_payload.blood"), ATTACHMENT_PAYLOAD)?
+        }
+    }?
+    dir
+}
+
+fn shared_member_package(name: str, entry: str, tests: bool, attachments: bool = false) -> str {
+    let manifest = "Package {\n    name: \"$name\"\n"
+    if !entry.is_empty() { manifest.push("    entry: \"$entry\"\n") }
+    if !tests {
+        let caps = if attachments { "[.Stdio, .Fs, .Random]" } else { "[.Stdio]" }
+        manifest.push("    caps: $caps\n")
+    }
+    manifest.push("    deps: [Dep { name: \"typeo_app\", source: .Path { path: \"../../../src/shared/app\" }, allow_ffi: true }]\n}\n")
+    if tests { return manifest }
+    manifest.replace("../../../src/shared/app", "../../shared/app")
+}

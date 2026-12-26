@@ -6,6 +6,7 @@ import http.client
 from pathlib import Path
 import runpy
 import sqlite3
+import subprocess
 from urllib.parse import urlencode
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -28,17 +29,47 @@ def multipart(project, record, filename, data):
     return b"--" + BOUNDARY + b"\r\n" + (b"\r\n--" + BOUNDARY + b"\r\n").join(parts) + b"\r\n--" + BOUNDARY + b"--\r\n"
 
 
+def verify_shared_contract(site, env):
+    shared = site / "src/shared/app"
+    payload = shared / "attachment_payload.blood"
+    assert list(site.glob("src/**/attachment_payload.blood")) == [payload]
+    assert (shared / "record_entries.blood").is_file()
+    assert (shared / "project_policy.blood").is_file()
+    original = payload.read_text()
+    assert original.count("token: str") == 1
+    try:
+        payload.write_text(original.replace("token: str", "token: u64"))
+        for package, mismatch in (
+            ("src/actions/entries", "expected `u64`, found `str`"),
+            ("src/jobs/typeo-attachment-cleanup", "expected `str`, found `u64`"),
+        ):
+            result = subprocess.run(["blood", "check", "."], cwd=site / package, env=env,
+                                    text=True, capture_output=True, timeout=30)
+            assert result.returncode != 0 and mismatch in result.stderr, (package, result.stderr)
+    finally:
+        payload.write_text(original)
+
+
 def check_attachments(exe, directory, env, backend):
+    source = directory / f"{backend}-source"
     site = directory / backend
     postgres = backend == "postgres"
-    run(exe, "new", site, "fieldnote", env=env)
+    run(exe, "new", source, "fieldnote", env=env)
     if postgres:
-        (site / "migrations/postgres").mkdir(parents=True)
-    run(exe, "generate", "resource", "entries", "title:text", "--project", "--attachments", "--site", site, env=env)
-    assert "request test(s) passed" in run(exe, "test", site, env=env)
-    (site / "site.url").write_text(ORIGIN + "\n")
+        (source / "migrations/postgres").mkdir(parents=True)
+    run(exe, "generate", "resource", "entries", "title:text", "--project", "--attachments", "--site", source, env=env)
+    (source / "site.url").write_text(ORIGIN + "\n")
+    run("git", "init", "--quiet", cwd=source, env=env)
+    run("git", "add", "src", "tests", "public", "migrations", "workspace.blood", "site.url", cwd=source, env=env)
+    run("git", "-c", "user.name=Type-O Fixture", "-c", "user.email=fixture@example.test",
+        "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "Generated project app", cwd=source, env=env)
+    run("git", "clone", "--quiet", source, site, env=env)
+    assert not (site / "dist").exists() and not (site / ".type-o-data").exists()
+    verify_shared_contract(site, env)
+    assert "1 request test(s) passed" in run(exe, "test", site, env=env)
     run(exe, "build", site, env=env)
     run(exe, "migrate", site, env=env)
+    assert "Release ready" in run(exe, "deploy", "--check", site, env=env)
 
     def sql(statement):
         if postgres:
@@ -130,7 +161,7 @@ def check_attachments(exe, directory, env, backend):
         assert not (storage / stale).exists()
         assert sql("SELECT COUNT(*) FROM typeo_uploads") == "1"
         assert request("viewer", download)[2] == BINARY
-    print(f"{backend}: binary upload, scoped download, limits, and durable orphan cleanup passed", flush=True)
+    print(f"{backend}: fresh checkout, shared contracts, HTTP attachments, and release checks passed", flush=True)
 
 
 if __name__ == "__main__":
