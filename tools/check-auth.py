@@ -229,6 +229,9 @@ def check_tracker(send):
     assert send("viewer", "/projects/1/", {"board": 1, "title": "Forbidden"})[0] == 403
     assert send("bob", "/projects/2/", {"board": 2, "title": "Forbidden"})[0] == 404
 
+    status, body = send("alice", "/projects/1/", {"board": 1, "title": "   "})
+    assert status == 422 and 'aria-describedby="new-title-error"' in body
+    assert "No matching issues." in body
     status, body = send("alice", "/projects/1/", {"board": 1, "title": "Keyboard issue"})
     assert status == 200 and "Keyboard issue" in body and "alice created this issue" in body
     status, body = send("alice", "/projects/2/", {"board": 2, "title": "Private issue"})
@@ -244,10 +247,19 @@ def check_tracker(send):
 
     change = {"board": 1, "ticket": 1, "revision": 1, "title": "Keyboard issue resolved", "status": "closed"}
     assert send("viewer", route, change)[0] == 403
+    status, body = send("bob", route, {**change, "title": "  "})
+    assert status == 422 and 'aria-describedby="edit-title-error"' in body
+    status, body = send("bob", route, {**change, "status": "invalid"})
+    assert status == 422 and 'aria-describedby="issue-status-error"' in body
+    assert 'value="Keyboard issue resolved"' in body and 'name="revision" value="1"' in body
     status, body = send("bob", route, change)
     assert status == 200 and "bob edited this issue" in body and "alice created this issue" in body
-    status, body = send("alice", route, {**change, "title": "Stale replacement"})
-    assert status == 409 and "Keyboard issue resolved" in body and "Stale replacement" not in body
+    status, body = send("alice", route, {**change, "title": 'Stale <draft> & "review"', "status": "open"})
+    assert status == 409 and "<h1>Keyboard issue resolved</h1>" in body
+    assert 'value="Stale &lt;draft&gt; &amp; &quot;review&quot;"' in body
+    assert 'value="open" selected' in body and 'name="revision" value="2"' in body
+    assert "Saved status: closed" in body and "Discard draft" in body
+    assert "Stale" not in send("alice", route)[1]
     status, body = send("alice", "/projects/1/?q=resolved")
     assert status == 200 and "Keyboard issue resolved" in body
     assert "No matching issues." in send("alice", "/projects/1/?q=missing")[1]
@@ -338,6 +350,16 @@ def check_tracker_browser(chromium, app_origin, auth_origin, users):
             assert pending.value.status == 409
             expect(bob.get_by_role("alert")).to_contain_text("Someone edited this issue")
             expect(bob.get_by_role("heading", name="Saved in Alice's session")).to_be_visible()
+            expect(bob.get_by_role("heading", name="Your draft")).to_be_visible()
+            expect(bob.get_by_label("Issue title")).to_have_value("Bob's stale draft")
+            expect(bob.get_by_label("Status", exact=True)).to_have_value("open")
+            expect(bob.get_by_text("Saved status: closed", exact=False)).to_be_visible()
+
+            with bob.expect_response(action_post) as pending:
+                bob.get_by_role("button", name="Save issue").click()
+            assert pending.value.status == 303
+            expect(bob.get_by_role("heading", name="Bob's stale draft")).to_be_visible()
+            expect(bob.get_by_text("bob edited this issue")).to_have_count(1)
         finally:
             browser.close()
 

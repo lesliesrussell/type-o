@@ -132,6 +132,13 @@ struct Page {
     patches: Vec<Patch> = [],
 }
 
+struct IssueDraft {
+    title: str,
+    status: str,
+    conflict: bool = false,
+    invalid: str = "",
+}
+
 const SEARCH_FUNCTION: str = "instr"
 const EDIT_MEMBERSHIP_LOCK: str = ""
 
@@ -170,7 +177,7 @@ fn dashboard(db: type_o_sqlite.Connection, actor: str) -> Page needs { type_o_sq
     Page { html: document("Your projects", body) }
 }
 
-fn project_page(db: type_o_sqlite.Connection, project: i64, name: str, editor: bool, q: str, live: bool) -> Page needs { type_o_sqlite.Native } fails { type_o_sqlite.Error } {
+fn project_page(db: type_o_sqlite.Connection, project: i64, name: str, editor: bool, q: str, live: bool, draft: Option<str> = .None) -> Page needs { type_o_sqlite.Native } fails { type_o_sqlite.Error } {
     let rows = type_o_sqlite.query(db, "SELECT id, title, status FROM issues WHERE project_id = $$1 AND $SEARCH_FUNCTION(lower(title), lower($$2)) > 0 ORDER BY id DESC LIMIT 50", [number(project), text(q)])?
     let list = "<section id=\"tracker-list\"><h2>Issues</h2>"
     if rows.is_empty() {
@@ -195,29 +202,48 @@ fn project_page(db: type_o_sqlite.Connection, project: i64, name: str, editor: b
         body.push("<a href=\"/projects/$project/\" data-live-refresh hidden>Refresh issues</a>")
     }
     if editor {
-        body.push("<form action=\"/_actions/tracker\" method=\"post\"><input type=\"hidden\" name=\"board\" value=\"$project\"><label for=\"new-title\">New issue title</label><input id=\"new-title\" name=\"title\" maxlength=\"240\" required><button>Create issue</button></form>")
+        let value = escape(draft ?? "")
+        let invalid = if draft.is_some() { " aria-invalid=\"true\" aria-describedby=\"new-title-error\" autofocus" } else { "" }
+        body.push("<form action=\"/_actions/tracker\" method=\"post\"><input type=\"hidden\" name=\"board\" value=\"$project\"><label for=\"new-title\">New issue title</label><input id=\"new-title\" name=\"title\" value=\"$value\" maxlength=\"240\" required$invalid>")
+        if draft.is_some() { body.push("<p id=\"new-title-error\" role=\"alert\">Enter an issue title.</p>") }
+        body.push("<button>Create issue</button></form>")
     }
     body.push("$list</main>")
-    Page { html: document(name, body, q.is_empty()) }
+    Page { status: if draft.is_some() { 422 } else { 200 }, html: document(name, body, q.is_empty()) }
 }
 
 fn issue_redirect(project: i64, issue: i64) -> Page {
     Page { status: 303, location: "/projects/$project/issues/$issue/" }
 }
 
-fn issue_page(db: type_o_sqlite.Connection, model: Issue, editor: bool, status: u64) -> Page needs { type_o_sqlite.Native } fails { type_o_sqlite.Error } {
+fn issue_page(db: type_o_sqlite.Connection, model: Issue, editor: bool, draft: Option<IssueDraft> = .None) -> Page needs { type_o_sqlite.Native } fails { type_o_sqlite.Error } {
     let title = model.title.clone()
     let label = escape(title)
-    let state = model.status.clone()
+    let state = escape(model.status)
     let revision = model.revision
     let project = model.project_id
     let issue = model.id
-    let body = "<main><p><a href=\"/projects/$project/\">Back to project</a></p><h1>$label</h1><p>Status: $state</p>"
-    if status == 409 { body.push("<p role=\"alert\">Someone edited this issue. Review the latest version before saving again.</p>") }
+    let form = draft ?? IssueDraft { title: title.clone(), status: model.status.clone() }
+    let body = "<main><p><a href=\"/projects/$project/\">Back to project</a></p><h1>$label</h1>"
+    if form.conflict {
+        body.push("<p role=\"alert\">Someone edited this issue. The latest saved version is shown above your draft. Review both before saving again.</p><p>Saved status: $state · Revision $revision</p>")
+    } else {
+        body.push("<p>Status: $state</p>")
+    }
     if editor {
-        let open = if state == "open" { " selected" } else { "" }
-        let closed = if state == "closed" { " selected" } else { "" }
-        body.push("<form action=\"/_actions/tracker\" method=\"post\"><input type=\"hidden\" name=\"board\" value=\"$project\"><input type=\"hidden\" name=\"ticket\" value=\"$issue\"><input type=\"hidden\" name=\"revision\" value=\"$revision\"><label for=\"edit-title\">Issue title</label><input id=\"edit-title\" name=\"title\" value=\"$label\" maxlength=\"240\" required><label for=\"issue-status\">Status</label><select id=\"issue-status\" name=\"status\"><option value=\"open\"$open>Open</option><option value=\"closed\"$closed>Closed</option></select> <button>Save issue</button></form>")
+        let value = escape(form.title)
+        let open = if form.status == "open" { " selected" } else { "" }
+        let closed = if form.status == "closed" { " selected" } else { "" }
+        let placeholder = if open.is_empty() && closed.is_empty() { " selected" } else { "" }
+        let title_error = if form.invalid == "title" { " aria-invalid=\"true\" aria-describedby=\"edit-title-error\" autofocus" } else { "" }
+        let status_error = if form.invalid == "status" { " aria-invalid=\"true\" aria-describedby=\"issue-status-error\" autofocus" } else { "" }
+        if form.conflict { body.push("<h2>Your draft</h2>") }
+        body.push("<form action=\"/_actions/tracker\" method=\"post\"><input type=\"hidden\" name=\"board\" value=\"$project\"><input type=\"hidden\" name=\"ticket\" value=\"$issue\"><input type=\"hidden\" name=\"revision\" value=\"$revision\"><label for=\"edit-title\">Issue title</label><input id=\"edit-title\" name=\"title\" value=\"$value\" maxlength=\"240\" required$title_error>")
+        if form.invalid == "title" { body.push("<p id=\"edit-title-error\" role=\"alert\">Enter an issue title.</p>") }
+        body.push("<label for=\"issue-status\">Status</label><select id=\"issue-status\" name=\"status\" required$status_error><option value=\"\" disabled$placeholder>Choose status</option><option value=\"open\"$open>Open</option><option value=\"closed\"$closed>Closed</option></select>")
+        if form.invalid == "status" { body.push("<p id=\"issue-status-error\" role=\"alert\">Choose an issue status.</p>") }
+        body.push(" <button>Save issue</button></form>")
+        if draft.is_some() { body.push("<p><a href=\"/projects/$project/issues/$issue/\">Discard draft</a></p>") }
     }
     let history = type_o_sqlite.query(db, "SELECT actor, event, timestamp FROM activity WHERE issue_id = $$1 ORDER BY id DESC LIMIT 50", [number(issue)])?
     body.push("<h2>Activity</h2><ul>")
@@ -228,6 +254,7 @@ fn issue_page(db: type_o_sqlite.Connection, model: Issue, editor: bool, status: 
         body.push("<li>$actor $event this issue · $timestamp UTC</li>")
     }
     body.push("</ul></main>")
+    let status = if form.conflict { 409 } else if !form.invalid.is_empty() { 422 } else { 200 }
     Page { status, html: document(title, body) }
 }
 
@@ -245,9 +272,11 @@ fn scoped(db: type_o_sqlite.Connection, input: Input) -> Page needs { type_o_sql
     let name = type_o_sqlite.text(projects[0], 0)?
     if !input.read && !editor { return failure(403, "You can view this project but cannot edit it") }
     let title = input.title.trim()
-    if !input.read && title.is_empty() { return failure(422, "Enter an issue title") }
     if issue == 0 {
         if !input.read {
+            if title.is_empty() {
+                return project_page(db, project, name, editor, "", false, .Some(input.title.clone()))?
+            }
             let created = type_o_sqlite.insert_model(db, "issues", Issue { project_id: project, title: title.clone() })?
             type_o_sqlite.execute(db, "INSERT INTO activity(issue_id, actor, event) VALUES ($$1, $$2, 'created')", [number(created.id), text(input.actor)])?
             return issue_redirect(project, created.id)
@@ -258,12 +287,17 @@ fn scoped(db: type_o_sqlite.Connection, input: Input) -> Page needs { type_o_sql
     let .Some(current) = type_o_sqlite.find_model(db, "issues", Issue {}, issue, [scope.clone()])? else {
         return failure(404, "Issue not found")
     }
-    if input.read { return issue_page(db, current, editor, 200)? }
+    if input.read { return issue_page(db, current, editor)? }
     let revision = current.revision
+    let draft = IssueDraft { title: input.title.clone(), status: input.status.clone() }
     if input.revision != revision.to_u64() {
-        return issue_page(db, current, editor, 409)?
+        draft.conflict = true
+        return issue_page(db, current, editor, .Some(draft))?
     }
-    if input.status != "open" && input.status != "closed" { return failure(422, "Choose an issue status") }
+    if title.is_empty() || (input.status != "open" && input.status != "closed") {
+        draft.invalid = if title.is_empty() { "title" } else { "status" }
+        return issue_page(db, current, editor, .Some(draft))?
+    }
     if revision == std.i64.MAX { return failure(409, "Issue revision limit reached") }
     let replacement = Issue { id: issue, project_id: project, title: title.clone(), status: input.status.clone(), revision: revision + 1 }
     let expected = type_o_sqlite.ModelFilter { column: "revision", value: number(revision) }
@@ -271,7 +305,8 @@ fn scoped(db: type_o_sqlite.Connection, input: Input) -> Page needs { type_o_sql
         let .Some(latest) = type_o_sqlite.find_model(db, "issues", Issue {}, issue, [scope])? else {
             return failure(404, "Issue not found")
         }
-        return issue_page(db, latest, editor, 409)?
+        draft.conflict = true
+        return issue_page(db, latest, editor, .Some(draft))?
     }
     type_o_sqlite.execute(db, "INSERT INTO activity(issue_id, actor, event) VALUES ($$1, $$2, 'edited')", [number(issue), text(input.actor)])?
     issue_redirect(project, saved.id)

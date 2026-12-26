@@ -81,6 +81,8 @@ Production workflow milestones verified. Continue with Blood-authored browser fe
   project refresh, and attribution of the winning edit.
 - [x] Redirect successful native tracker writes to the issue URL with 303.
   Validation errors and stale edits keep their error statuses.
+- [x] Preserve tracker drafts after conflicting edits and show the latest
+  saved values. Return inline feedback for blank titles and invalid status.
 - [ ] Put the tracker on a shared host using the public release workflow.
   The first release and restart were exercised on loopback.
 
