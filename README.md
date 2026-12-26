@@ -45,6 +45,33 @@ Run `./type-o help` to list commands. From this repository, you can also run:
 ./type-o preview my-site
 ```
 
+## Generate a migration
+
+Run `./type-o generate migration add_issue_priority ./tracker` to create the
+next SQL file in the site's migration directory. Write SQL in the draft before
+running `./type-o migrate ./tracker`. The same command works with SQLite and
+PostgreSQL projects.
+
+Use `./type-o migrations ./tracker` to inspect migration history.
+Add `--json --check` in CI to report drafts, pending changes, or files that
+no longer match the applied history. The command does not change the database.
+
+Pass `--reversible` to generate a matching file under `down/`. Fill in both
+files before migrating. `./type-o rollback ./tracker` runs the SQL recorded
+when the latest migration was applied. If there is no recorded down SQL,
+the command stops.
+
+## Generate an application resource
+
+```sh
+./type-o generate resource tasks title:text points:integer --site ./tracker
+./type-o migrate ./tracker
+```
+
+The generator creates a model, named routes, native create and edit forms,
+tests, and the paired migration. Start with the [resource guide](https://lesliesrussell.github.io/type-o/start/#generate-a-resource)
+for the route, authentication settings, and backend requirements.
+
 ## Inspect the compiled routes
 
 Run `./type-o routes my-site` after building. It lists canonical HTML pages,

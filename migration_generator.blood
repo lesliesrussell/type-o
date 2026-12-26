@@ -1,0 +1,94 @@
+namespace type_o
+
+const MIGRATION_DRAFT: str = "-- Write the migration SQL below.\n"
+
+fn next_migration_name(files: Vec<str>, name: str) -> str {
+    let sequence = 0u64
+    for file in files {
+        let end = file.find("_") ?? 0
+        if end == 0 { continue }
+        let number = std.num.parse_u64(file[0..end]) ?? 0
+        sequence = std.num.max(sequence, number)
+    }
+    if sequence < std.u64.MAX {
+        let candidate = ""
+        std.text.push_u64_pad_start(mut candidate, sequence + 1, 3, std.text.Char('0'))
+        candidate.push("_$name.sql")
+        if files.is_empty() || files[files.len() - 1] < candidate { return candidate }
+    }
+    // Keep one stable prefix after the last legacy filename.
+    let last = files[files.len() - 1].clone()
+    let stem = last[0..last.len() - 4].clone()
+    let prefix = stem.clone()
+    let suffix = 1u64
+    let marker = stem.find("~") ?? stem.len()
+    if marker < stem.len() {
+        let tail = stem[marker + 1..stem.len()]
+        let end = tail.find("_") ?? 0
+        if end == 20 {
+            let previous = std.num.parse_u64(tail[0..end]) ?? 0
+            if previous > 0 && previous < std.u64.MAX {
+                prefix = stem[0..marker].clone()
+                suffix = previous + 1
+            }
+        }
+    }
+    let candidate = "$prefix~"
+    std.text.push_u64_pad_start(mut candidate, suffix, 20, std.text.Char('0'))
+    candidate.push("_$name.sql")
+    candidate
+}
+
+fn generate_migration(site: str, name: str, reversible: bool = false) -> str needs { std.sys.Fs } fails { BuildError, std.sys.IoError } {
+    let down: Option<str> = if reversible { .Some(MIGRATION_DRAFT) } else { .None }
+    write_generated_migration(site, name, MIGRATION_DRAFT, down)?
+}
+
+fn write_generated_migration(site: str, name: str, sql: str, rollback_sql: Option<str>) -> str needs { std.sys.Fs } fails { BuildError, std.sys.IoError } {
+    if name.len() > 64 || !is_slug(name.replace("_", "-")) {
+        fail BuildError { path: site.clone(), message: "Use a short lowercase migration name with letters, digits, hyphens, or underscores" }
+    }
+    if !std.sys.Fs.exists(site)? || std.sys.Fs.stat(site)?.kind != std.sys.FileKind.Dir {
+        fail BuildError { path: site.clone(), message: "Choose an existing site directory" }
+    }
+    let directory = migration_directory(site)?
+    std.sys.Fs.make_dir_all(directory)?
+    let lock = std.path.join(directory, ".type-o-generate.lock")
+    std.sys.Fs.with_lock(lock, .Exclusive) {
+        let file = next_migration_name(migration_names(directory)?, name)
+        let path = std.path.join(directory, file)
+        if std.sys.Fs.exists(path)? {
+            fail BuildError { path: path.clone(), message: "Migration already exists" }
+        }
+        let bytes = std.bytes.of_str(sql)
+        if rollback_sql is .Some(reverse) {
+            let down = std.path.join(directory, "down")
+            std.sys.Fs.make_dir_all(down)?
+            let rollback_path = std.path.join(down, file)
+            if std.sys.Fs.exists(rollback_path)? {
+                fail BuildError { path: rollback_path, message: "Rollback migration already exists" }
+            }
+            std.sys.Fs.write_atomic(rollback_path, std.bytes.of_str(reverse).view_of())?
+            try { std.sys.Fs.write_atomic(path, bytes.view_of())? } catch {
+                error => {
+                    try { std.sys.Fs.remove(rollback_path)? } catch { std.sys.IoError { .. } => {} }
+                    fail error
+                }
+            }
+            return "$path\n$rollback_path"
+        }
+        std.sys.Fs.write_atomic(path, std.bytes.of_str(MIGRATION_DRAFT).view_of())?
+        path
+    }?
+}
+
+test "new migration names preserve the runner's lexical order" {
+    assert next_migration_name([], "create_issues") == "001_create_issues.sql"
+    assert next_migration_name(["001_notes.sql"], "add_status") == "002_add_status.sql"
+    let high = "999_existing.sql"
+    let first = next_migration_name([high.clone()], "next")
+    assert first > high
+    assert next_migration_name([high, first.clone()], "another") > first
+    let legacy = "setup.sql"
+    assert next_migration_name(["001_base.sql", legacy.clone()], "next") > legacy
+}

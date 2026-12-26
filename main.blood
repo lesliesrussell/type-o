@@ -2,7 +2,7 @@ namespace type_o
 
 const VERSION: str = "0.3.0"
 
-const USAGE: str = r#"type-o · Blood static site tools
+const USAGE: str = r#"type-o · Blood web application tools
 
 Usage
   type-o new <directory> [fieldnote|waypoint|app|tracker|tracker-postgres]   Create a site from a starter
@@ -11,6 +11,10 @@ Usage
   type-o routes --sdk                         Print the Blood named-route helper
   type-o test [site-directory]                 Run the site’s Blood action tests
   type-o report [site-directory]              Analyze tracker activity with DuckDB
+  type-o generate migration <name> [site-directory] [--reversible]
+  type-o generate resource <name> <field:type>... [--site <directory>]
+  type-o rollback [site-directory]            Reverse the latest applied migration
+  type-o migrations [site-directory] [--json] [--check]  Inspect migration state
   type-o migrate [site-directory]              Apply pending database migrations
   type-o check [site-directory]                Check local links and asset references
   type-o dev [site-directory] [port]           Build and rebuild on browser reload
@@ -30,6 +34,21 @@ pub fn main() -> u8 {
                 std.sys.IoError { .. } => 1
             }
         }
+        let migrations_json = false
+        let migrations_check = false
+        if args.len() > 0 && args[0] == "migrations" {
+            while args.len() > 1 {
+                let option = args[args.len() - 1]
+                if option == "--json" && !migrations_json {
+                    migrations_json = true
+                } else if option == "--check" && !migrations_check {
+                    migrations_check = true
+                } else { break }
+                let _ = args.pop() ?? ""
+            }
+        }
+        let reversible = args.len() > 2 && args[0] == "generate" && args[1] == "migration" && args[args.len() - 1] == "--reversible"
+        if reversible { let _ = args.pop() ?? "" }
         let routes_json = args.len() > 1 && args[0] == "routes" && args[args.len() - 1] == "--json"
         if routes_json { let _ = args.pop() ?? "" }
         if args.len() == 1 && (args[0] == "--version" || args[0] == "-V") {
@@ -43,18 +62,46 @@ pub fn main() -> u8 {
             }
         }
         let command = args[0].clone()
-        if (command != "new" && command != "routes" && command != "report" && command != "migrate" && command != "test" && command != "check" && command != "build" && command != "preview" && command != "serve" && command != "dev") ||
-            (command == "new" && args.len() < 2) || ((command == "build" || command == "routes" || command == "check" || command == "migrate" || command == "report" || command == "test") && args.len() > 2) || args.len() > 3 {
+        let generator = command == "generate"
+        let resource = generator && args.len() >= 2 && args[1] == "resource"
+        let server = command == "dev" || command == "preview" || command == "serve"
+        let site_command = command == "routes" || command == "report" || command == "migrate" || command == "rollback" ||
+            command == "test" || command == "check" || command == "build"
+        let valid = if resource {
+            args.len() >= 4
+        } else if generator {
+            (args.len() == 3 || args.len() == 4) && args[1] == "migration"
+        } else if command == "new" {
+            args.len() == 2 || args.len() == 3
+        } else if command == "migrations" {
+            args.len() == 1 || (args.len() == 2 && !args[1].starts_with("--"))
+        } else if server {
+            args.len() <= 3
+        } else {
+            site_command && args.len() <= 2
+        }
+        if !valid {
             std.sys.Stdio.eprintln(USAGE)
             return 2
         }
-        let site = if args.len() >= 2 { args[1].clone() } else { "." }
-        let port = if command != "new" && args.len() == 3 { std.num.parse_u64(args[2]) ?? 65536 } else { 4321 }
+        let site_index = if generator { 3 } else { 1 }
+        let site = if args.len() > site_index { args[site_index].clone() } else { "." }
+        let port = if server && args.len() == 3 { std.num.parse_u64(args[2]) ?? 65536 } else { 4321 }
         if port > 65535 {
             std.sys.Stdio.eprintln("Expected a port between 0 and 65535")
             return 2
         }
         try {
+            if resource {
+                let paths = generate_resource(args)?
+                std.sys.Stdio.write_out("Created $paths\n")?
+                return 0
+            }
+            if generator {
+                let path = generate_migration(site, args[2], reversible)?
+                std.sys.Stdio.write_out("Created $path\n")?
+                return 0
+            }
             if command == "new" {
                 let starter = if args.len() == 3 { args[2].clone() } else { "fieldnote" }
                 new_site(site, starter)?
@@ -73,6 +120,16 @@ pub fn main() -> u8 {
             let postgres_configured = !(std.sys.Env.var("PGDATABASE") ?? "").is_empty()
             if command == "report" {
                 std.sys.Stdio.write_out(tracker_report(site, postgres_configured)?)?
+                return 0
+            }
+            if command == "migrations" {
+                let status = inspect_migrations(site, postgres_configured)?
+                std.sys.Stdio.write_out(format_migration_status(status, migrations_json))?
+                return if migrations_check && !status.ready { 1 } else { 0 }
+            }
+            if command == "rollback" {
+                let file = rollback_migration(site, postgres_configured)?
+                std.sys.Stdio.write_out("Rolled back $file\n")?
                 return 0
             }
             if command == "migrate" {

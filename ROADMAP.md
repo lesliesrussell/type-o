@@ -1,8 +1,23 @@
 # type-o application platform roadmap
 
-Make type-o the shortest path from a typed Blood function to a deployed,
-interactive application. App authors write Blood, HTML, and CSS. Pages that
-need browser behavior opt into one framework-provided loader.
+Build a full-stack framework in the Rails category for teams writing Blood,
+HTML, and CSS. The framework should cover the path from a new resource to a
+deployed application. Use the example apps to verify shared features and catch
+regressions.
+
+## Framework priorities
+
+- [x] Generate ordered SQL migration files for SQLite and PostgreSQL.
+- [x] Expose read-only migration status, including drafts and differences from
+  applied history, with JSON output and a CI check mode.
+- [x] Generate paired SQL migrations and roll back the most recent recorded
+  reversible migration on either database.
+- [x] Generate a resource from field declarations with a Blood model, named
+  routes, native forms, validation, and tests.
+- [ ] Provide reusable model queries, relationships, validation, and
+  transaction boundaries across the supported database adapters.
+- [ ] Document request-level tests, application configuration, and deploy and
+  recovery workflows for generated applications.
 
 ## Blood-native authoring
 
@@ -37,9 +52,7 @@ need browser behavior opt into one framework-provided loader.
 - [x] Worker crash and timeout recovery, replacement after a dev rebuild,
   and preserved Daymark state under concurrent submissions.
 
-## Where to pick up
-
-Production workflow milestones verified. Continue with Blood-authored browser features.
+## Production capabilities
 
 - [x] Provide a reusable Blood SQLite API with bound parameters,
   transactions, and persistent connections. Notebook keeps one connection

@@ -1,0 +1,332 @@
+namespace type_o
+
+struct GeneratedField {
+    name: str,
+    input: str,
+    label: str,
+    numeric: bool,
+}
+
+fn resource_identifier(name: str) -> bool {
+    if name.is_empty() || name.len() > 40 || name.byte(0) < 97u8 || name.byte(0) > 122u8 { return false }
+    for index in 0..name.len() {
+        let byte = name.byte(index)
+        if byte != 95u8 && !(byte >= 97u8 && byte <= 122u8) && !(byte >= 48u8 && byte <= 57u8) { return false }
+    }
+    true
+}
+
+fn resource_label(name: str) -> str {
+    let first = std.text.ascii_upper_str(name[0..1].clone())
+    let rest = name[1..name.len()].clone().replace("_", " ")
+    "$first$rest"
+}
+
+fn resource_fields(arguments: Vec<str>, site: str) -> Vec<GeneratedField> fails { BuildError } {
+    let fields: Vec<GeneratedField> = []
+    let reserved: Vec<str> = ["id", "owner", "revision", "fn", "let", "type", "struct", "enum", "match", "if", "else",
+        "while", "for", "in", "return", "move", "mut", "assert", "try", "catch", "fail", "pub", "priv",
+        "test", "select", "where", "from", "needs", "fails", "namespace", "impl", "trait", "with", "const",
+        "provide", "extern", "service", "true", "false", "is", "break", "continue", "defer", "errdefer",
+        "requires", "use", "linear", "view", "as"]
+    for argument in arguments {
+        let parts = argument.split(":")
+        if parts.len() != 2 || !resource_identifier(parts[0]) || reserved.contains(parts[0]) ||
+            (parts[1] != "text" && parts[1] != "integer") {
+            fail BuildError { path: site.clone(), message: "Use field:text or field:integer with an available lowercase field name" }
+        }
+        let name = parts[0].clone()
+        for field in fields {
+            if field.name == name { fail BuildError { path: site.clone(), message: "Duplicate resource field: $name" } }
+        }
+        let index = fields.len() + 1
+        fields.push(GeneratedField { name: name.clone(), input: "field$index", label: resource_label(name), numeric: parts[1] == "integer" })
+    }
+    fields
+}
+
+fn resource_database(action: str, postgres: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if postgres {
+        std.sys.write_text(std.path.join(action, "postgres.blood"), POSTGRES_SOURCE)?
+        std.sys.write_text(std.path.join(action, "postgres_bridge.c"), POSTGRES_BRIDGE)?
+        std.sys.write_text(std.path.join(action, "model_metadata.blood"), MODEL_METADATA_SOURCE)?
+        let models = MODEL_OPERATIONS_SOURCE.replace("namespace type_o_sqlite", "namespace type_o_postgres")
+            .replace("POSTGRES_MODEL: bool = false", "POSTGRES_MODEL: bool = true")
+        std.sys.write_text(std.path.join(action, "model.blood"), models)?
+    } else {
+        std.sys.write_text(std.path.join(action, "sqlite.blood"), SQLITE_API_SOURCE)?
+        std.sys.write_text(std.path.join(action, "sqlite_bridge.c"), SQLITE_BRIDGE_SOURCE)?
+        sqlite_models(action)?
+    }
+}
+
+struct ResourceSources {
+    action: str,
+    migration: str,
+}
+
+fn resource_sources(name: str, fields: Vec<GeneratedField>, postgres: bool) -> ResourceSources {
+    let model_fields = ""
+    let input_fields = ""
+    let form_fields = ""
+    let populate = ""
+    let changes = ""
+    let columns = ""
+    for field in fields {
+        let name = field.name.clone()
+        let input = field.input.clone()
+        let label = field.label.clone()
+        input_fields.push("    @type_o_forms.Fields(max_bytes: 240) $input: str = \"\",\n")
+        let control = if field.numeric { " type=\"number\" step=\"1\"" } else { " maxlength=\"240\"" }
+        let quoted_control = control.replace("\"", "\\\"")
+        form_fields.push("    body.push(field_html(\"$input\", \"$label\", input.$input, \"$quoted_control\", error))\n")
+        if field.numeric {
+            model_fields.push("    $name: i64 = 0,\n")
+            let interpolation = "$$"
+            populate.push("    let $input = record.$name\n    input.$input = \"$interpolation$input\"\n")
+            changes.push("    let $input = (try {\n")
+            changes.push("        std.num.parse_i64(input.$input.trim())?\n")
+            changes.push("    } catch { _ => return .Err(FieldError { field: \"$input\", message: \"Enter an integer.\" }) })\n")
+            changes.push("    record.$name = $input\n")
+        } else {
+            model_fields.push("    $name: str = \"\",\n")
+            populate.push("    input.$input = record.$name.clone()\n")
+            changes.push("    if input.$input.trim().is_empty() { return .Err(FieldError { field: \"$input\", message: \"Enter a value.\" }) }\n")
+            changes.push("    record.$name = input.$input.trim()\n")
+        }
+        let sql_type = if field.numeric { if postgres { "BIGINT" } else { "INTEGER" } } else { "TEXT" }
+        columns.push(",\n    \"$name\" $sql_type NOT NULL")
+    }
+    let table = "type_o_$name"
+    let slug = name.replace("_", "-")
+    let label = resource_label(name)
+    let summary = fields[0].name.clone()
+    let summary_read = if fields[0].numeric {
+        r#"let value = type_o_sqlite.integer(row, 1)?
+        let summary = "$value""#
+    } else {
+        r#"let summary = escape(type_o_sqlite.text(row, 1)?)"#
+    }
+    let action = RESOURCE_ACTION.replace("__SLUG__", slug).replace("__LABEL__", label).replace("__TABLE__", table)
+        .replace("__MODEL_FIELDS__", model_fields).replace("__INPUT_FIELDS__", input_fields).replace("__FORM_FIELDS__", form_fields)
+        .replace("__POPULATE__", populate).replace("__CHANGES__", changes).replace("__SUMMARY_READ__", summary_read)
+        .replace("__SUMMARY_COLUMN__", summary)
+    let key = if postgres { "BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY" } else { "INTEGER PRIMARY KEY" }
+    let revision = if postgres { "BIGINT" } else { "INTEGER" }
+    let index = "type_o_index_$name"
+    let migration = "CREATE TABLE $table (\n    id $key,\n    owner TEXT NOT NULL,\n    revision $revision NOT NULL$columns\n);\nCREATE INDEX $index ON $table(owner, id);\n"
+    ResourceSources { action, migration }
+}
+
+fn generate_resource(args: Vec<str>) -> str needs { std.sys.Fs } fails { BuildError, std.sys.IoError } {
+    let last = args.len()
+    let has_site = last >= 6 && args[last - 2] == "--site"
+    let site = if has_site { args[last - 1].clone() } else { "." }
+    let end = if has_site { last - 2 } else { last }
+    let name = args[2].clone()
+    if !resource_identifier(name) || !is_slug(name.replace("_", "-")) || end <= 3 {
+        fail BuildError { path: site.clone(), message: "Use generate resource <lowercase_name> <field:type>... [--site <directory>]" }
+    }
+    if !std.sys.Fs.exists(site)? || std.sys.Fs.stat(site)?.kind != std.sys.FileKind.Dir {
+        fail BuildError { path: site.clone(), message: "Choose an existing site directory" }
+    }
+    let fields = resource_fields(args[3..end].to_vec(), site)?
+    let postgres = migration_directory(site)? != std.path.join(site, "migrations")
+    let slug = name.replace("_", "-")
+    let actions = std.path.join(site, "src/actions")
+    let action = std.path.join(actions, slug)
+    std.sys.Fs.make_dir_all(actions)?
+    std.sys.Fs.create_dir_mode(action, 493u32)?
+    errdefer {
+        try { std.sys.Fs.remove_tree(action)? } catch { std.sys.IoError { .. } => {} }
+    }
+    let sources = resource_sources(name, fields, postgres)
+    let package = if postgres { POSTGRES_PACKAGE.replace("\"tracker\"", "\"$slug\"").replace("tracker.main", "resource.main") }
+        else { APP_PACKAGE.replace("\"notes\"", "\"$slug\"").replace("notes.main", "resource.main") }
+    let handler = if postgres { sources.action.replace("type_o_sqlite.", "type_o_postgres.") } else { sources.action.clone() }
+    let worker = APP_WORKER.replace("namespace notes", "namespace resource").replace("std.NotFound }", "std.NotFound, type_o_routes.Error }")
+    let worker = if postgres {
+        worker.replace("type_o_sqlite.", "type_o_postgres.").replace("open(\".type-o-data/app.sqlite3\")", "open()")
+    } else { worker.clone() }
+    resource_database(action, postgres)?
+    std.sys.write_text(std.path.join(action, "main.blood"), handler)?
+    std.sys.write_text(std.path.join(action, "worker.blood"), worker)?
+    std.sys.write_text(std.path.join(action, "type_o_forms.blood"), ACTION_CONTRACT_SUPPORT)?
+    std.sys.write_text(std.path.join(action, "type_o_routes.blood"), ROUTE_SDK)?
+    std.sys.write_text(std.path.join(action, "action_contract.blood"), RESOURCE_CONTRACT.replace("__SLUG__", slug))?
+    std.sys.write_text(std.path.join(action, "package.blood"), package)?
+    let migration_name = "create_$name"
+    let down = "DROP TABLE type_o_$name;\n"
+    let migration_paths = write_generated_migration(site, migration_name, sources.migration, .Some(down))?
+    "$action\n$migration_paths"
+}
+
+const RESOURCE_CONTRACT: str = r#"namespace type_o_action
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let contract = type_o_forms.Contract {
+        named_pages: [
+            type_o_forms.NamedPage { name: "__SLUG__-list", path: "/__SLUG__/" },
+            type_o_forms.NamedPage { name: "__SLUG__-detail", path: "/__SLUG__/[id]/" },
+        ],
+        route_links: ["__SLUG__-list", "__SLUG__-detail"],
+        execution: "worker",
+        response: "page",
+        fragments: true,
+        live_queries: true,
+        authenticated: false,
+        fields: (resource.Input {}).fields_json(),
+    }
+    std.sys.Stdio.write_out(std.json.encode(contract))?
+}
+"#
+
+const RESOURCE_ACTION: str = r##"namespace resource
+
+const TABLE: str = "__TABLE__"
+const LABEL: str = "__LABEL__"
+
+@derive(std.Json, type_o_forms.Fields)
+pub struct Input {
+    @type_o_forms.Fields(context) read: bool = false,
+    @type_o_forms.Fields(context) actor: str = "",
+    @type_o_forms.Fields(context) routes: Vec<type_o_routes.Route> = [],
+    @type_o_forms.Fields(path, max_bytes: 19) id: u64 = std.u64.MAX,
+    @type_o_forms.Fields(max_bytes: 19) record: u64 = 0,
+    @type_o_forms.Fields(max_bytes: 19) revision: u64 = 0,
+__INPUT_FIELDS__
+}
+
+@derive(std.Json, type_o_sqlite.Model)
+struct Record {
+    id: i64 = 0,
+    @type_o_sqlite.Model(immutable) owner: str = "",
+    revision: i64 = 1,
+__MODEL_FIELDS__
+}
+
+@derive(std.Json)
+struct Page {
+    status: u64 = 200,
+    html: str = "",
+    location: str = "",
+}
+
+struct FieldError {
+    field: str,
+    message: str,
+}
+
+fn escape(value: str) -> str {
+    value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+}
+
+fn document(body: str) -> str {
+    "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>$LABEL</title><main>$body</main></html>"
+}
+
+fn detail_url(routes: Vec<type_o_routes.Route>, id: i64) -> str fails { type_o_routes.Error } {
+    type_o_routes.url(routes, "__SLUG__-detail", [type_o_routes.Value { name: "id", value: "$id" }])?
+}
+
+fn redirect(routes: Vec<type_o_routes.Route>, id: i64) -> Page fails { type_o_routes.Error } {
+    Page { status: 303, location: detail_url(routes, id)? }
+}
+
+fn field_html(key: str, label: str, value: str, control: str, error: Option<FieldError>) -> str {
+    let escaped = escape(value)
+    let html = "<p><label for=\"$key\">$label</label> "
+    let invalid = ""
+    let message = ""
+    if error is .Some(problem) && problem.field == key {
+        invalid = " aria-invalid=\"true\" aria-describedby=\"$key-error\""
+        let text = escape(problem.message)
+        message = "<span id=\"$key-error\" role=\"alert\">$text</span>"
+    }
+    html.push("<input id=\"$key\" name=\"$key\" value=\"$escaped\" required$control$invalid>$message</p>")
+    html
+}
+
+fn form(input: Input, record: i64, revision: i64, error: Option<FieldError> = .None) -> str {
+    let button = if record == 0 { "Create" } else { "Save" }
+    let body = "<form method=\"post\" action=\"/_actions/__SLUG__\"><input type=\"hidden\" name=\"record\" value=\"$record\"><input type=\"hidden\" name=\"revision\" value=\"$revision\">"
+__FORM_FIELDS__
+    body.push("<button>$button</button></form>")
+    body
+}
+
+fn changes(current: Record, input: Input) -> Result<Record, FieldError> {
+    let record = current.clone()
+__CHANGES__
+    .Ok(record)
+}
+
+fn render_list(db: type_o_sqlite.Connection, input: Input, error: Option<FieldError> = .None) -> Page needs { type_o_sqlite.Native } fails { type_o_sqlite.Error, type_o_routes.Error } {
+    let rows = type_o_sqlite.query(db, "SELECT id, \"__SUMMARY_COLUMN__\" FROM $TABLE WHERE owner = $$1 ORDER BY id DESC LIMIT 50", [.Text { value: input.actor.clone() }])?
+    let body = "<h1>$LABEL</h1>"
+    body.push(form(input, 0, 0, error))
+    body.push("<ul>")
+    for row in rows {
+        let id = type_o_sqlite.integer(row, 0)?
+        __SUMMARY_READ__
+        let path = escape(detail_url(input.routes, id)?)
+        body.push("<li><a href=\"$path\">$summary</a></li>")
+    }
+    body.push("</ul>")
+    Page { status: if error.is_some() { 422 } else { 200 }, html: document(body) }
+}
+
+fn render_edit(input: Input, current: Record, status: u64 = 200, error: Option<FieldError> = .None) -> Page fails { type_o_routes.Error } {
+    let path = escape(type_o_routes.url(input.routes, "__SLUG__-list")?)
+    let id = current.id
+    let body = "<p><a href=\"$path\">$LABEL</a></p><h1>Edit $LABEL #$id</h1>"
+    if status == 409 { body.push("<p role=\"alert\">This record changed. Review your draft before saving again.</p>") }
+    body.push(form(input, current.id, current.revision, error))
+    Page { status, html: document(body) }
+}
+
+fn populate(record: Record, template: Input) -> Input {
+    let input = template.clone()
+__POPULATE__
+    input
+}
+
+fn scoped(db: type_o_sqlite.Connection, input: Input) -> Page needs { type_o_sqlite.Native } fails { type_o_sqlite.Error, type_o_routes.Error } {
+    if input.read && input.id == std.u64.MAX { return render_list(db, input)? }
+    let key = if input.read { input.id } else { input.record }
+    if (!input.read && key == 0) {
+        let record = match changes(Record { owner: input.actor.clone() }, input) {
+            .Ok(value) => value,
+            .Err(problem) => return render_list(db, input, .Some(problem))?,
+        }
+        let saved = type_o_sqlite.insert_model(db, TABLE, record)?
+        return redirect(input.routes, saved.id)?
+    }
+    let missing = Page { status: 404, html: document("<h1>Record not found</h1>") }
+    if key == 0 || key > std.i64.MAX.to_u64() { return missing }
+    let scope = type_o_sqlite.ModelFilter { column: "owner", value: .Text { value: input.actor.clone() } }
+    let .Some(current) = type_o_sqlite.find_model(db, TABLE, Record {}, key.to_i64(), [scope.clone()])? else { return missing }
+    if input.read { return render_edit(populate(current, input), current)? }
+    if input.revision != current.revision.to_u64() { return render_edit(input, current, 409)? }
+    if current.revision == std.i64.MAX { return Page { status: 409, html: document("<h1>Record revision limit reached</h1>") } }
+    let record = match changes(current, input) {
+        .Ok(value) => value,
+        .Err(problem) => return render_edit(input, current, 422, .Some(problem))?,
+    }
+    let expected = type_o_sqlite.ModelFilter { column: "revision", value: .Integer { value: current.revision } }
+    record.revision = current.revision + 1
+    let .Some(saved) = type_o_sqlite.update_model(db, TABLE, record, [scope.clone(), expected])? else {
+        let .Some(latest) = type_o_sqlite.find_model(db, TABLE, Record {}, key.to_i64(), [scope])? else { return missing }
+        return render_edit(input, latest, 409)?
+    }
+    redirect(input.routes, saved.id)?
+}
+
+fn handle(db: type_o_sqlite.Connection, input: Input) -> Page needs { type_o_sqlite.Native } fails { type_o_sqlite.Error, type_o_routes.Error } {
+    scoped(db, input)?
+}
+
+test "empty resource fields refuse a write" {
+    assert changes(Record {}, Input {}) is .Err
+}
+"##

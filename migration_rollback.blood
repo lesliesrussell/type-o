@@ -1,0 +1,84 @@
+namespace type_o
+
+fn rollback_migration(site: str, postgres_configured: bool) -> str needs { std.sys.Fs, std.sys.Process } fails { BuildError, std.sys.IoError, std.Malformed } {
+    let directory = migration_directory(site)?
+    if directory != std.path.join(site, "migrations") {
+        if !postgres_configured {
+            fail BuildError { path: directory.clone(), message: "Set PGDATABASE to the target PostgreSQL database" }
+        }
+        return rollback_postgres(directory)?
+    }
+    rollback_sqlite(site)?
+}
+
+fn rollback_sqlite(site: str) -> str needs { std.sys.Fs, std.sys.Process } fails { BuildError, std.sys.IoError, std.Malformed } {
+    let data = std.path.join(site, DATA_DIR)
+    let database = std.path.join(data, DATABASE)
+    if !std.sys.Fs.exists(database)? {
+        fail BuildError { path: database, message: "No recorded migration to roll back" }
+    }
+    let lock = lock_sqlite_migrations(data)?
+    defer unlock_sqlite_migrations(lock)
+    let path = std.sys.Fs.resolve(database)?
+    let exists = sqlite(path, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'type_o_migration_steps';", true)?
+    if exists.is_empty() {
+        fail BuildError { path, message: "No recorded migration to roll back" }
+    }
+    let result = sqlite(path, r#"SELECT lower(hex(name)), lower(hex(down_source))
+FROM type_o_migration_steps
+WHERE ordinal = (SELECT MAX(ordinal) FROM type_o_migration_steps);"#, true)?
+    let rows = read_migration_history(result, path)?
+    if rows.is_empty() {
+        fail BuildError { path, message: "No recorded migration to roll back" }
+    }
+    let entry = rows[0]
+    let migration = entry.name.clone()
+    if entry.source_hex.is_empty() {
+        fail BuildError { path, message: "No rollback SQL was recorded for $migration" }
+    }
+    let name = sql_text(migration)
+    let unknown = sqlite(path, "SELECT 1 FROM type_o_migrations m LEFT JOIN type_o_migration_steps s ON s.name = m.name WHERE m.name > $name AND s.name IS NULL LIMIT 1;", true)?
+    if !unknown.is_empty() {
+        fail BuildError { path, message: "A later migration has no recorded rollback history" }
+    }
+    let sql = std.text.from_utf8(std.enc.hex_decode_vec(entry.source_hex)?)?
+    let _ = sqlite(path, "PRAGMA foreign_keys=ON; BEGIN IMMEDIATE;\n$sql\n;DELETE FROM type_o_migration_steps WHERE name = $name;\nDELETE FROM type_o_migrations WHERE name = $name;\nCOMMIT;")?
+    migration
+}
+
+fn rollback_postgres(directory: str) -> str needs { std.sys.Process } fails { BuildError, std.sys.IoError } {
+    let result = run_postgres_script(directory, r#"BEGIN;
+DO $type_o$
+DECLARE
+    migration_name TEXT;
+    rollback_source TEXT;
+BEGIN
+    PERFORM pg_advisory_xact_lock(1954116719, 1);
+    IF to_regclass('type_o_migration_steps') IS NULL THEN
+        RAISE EXCEPTION 'No recorded migration to roll back';
+    END IF;
+    SELECT name, down_source INTO migration_name, rollback_source
+        FROM type_o_migration_steps ORDER BY ordinal DESC LIMIT 1;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'No recorded migration to roll back';
+    END IF;
+    IF EXISTS (
+        SELECT 1 FROM type_o_migrations m LEFT JOIN type_o_migration_steps s ON s.name = m.name
+        WHERE m.name > migration_name AND s.name IS NULL
+    ) THEN
+        RAISE EXCEPTION 'A later migration has no recorded rollback history';
+    END IF;
+    IF rollback_source IS NULL THEN
+        RAISE EXCEPTION 'No rollback SQL was recorded for %', migration_name;
+    END IF;
+    EXECUTE rollback_source;
+    DELETE FROM type_o_migration_steps WHERE name = migration_name;
+    DELETE FROM type_o_migrations WHERE name = migration_name;
+    PERFORM set_config('type_o.rolled_back', migration_name, true);
+END
+$type_o$;
+SELECT current_setting('type_o.rolled_back');
+COMMIT;
+"#)?
+    result.trim()
+}

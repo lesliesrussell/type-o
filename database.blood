@@ -23,9 +23,18 @@ fn sql_text(value: str) -> str {
     "CAST(X'$hex' AS TEXT)"
 }
 
-fn sqlite(database: str, sql: str) -> str needs { std.sys.Process } fails { BuildError, std.sys.IoError } {
+fn sqlite(database: str, sql: str, readonly: bool = false) -> str needs { std.sys.Process } fails { BuildError, std.sys.IoError } {
     let command = std.sys.command("sqlite3")
-    command.args = ["-batch", "-bail", "-cmd", ".timeout 5000", database.clone(), sql.clone()]
+    command.args = ["-batch", "-bail", "-cmd", ".timeout 5000"]
+    if readonly {
+        command.args.push("-readonly")
+        command.args.push("-list")
+        command.args.push("-noheader")
+        command.args.push("-separator")
+        command.args.push("|")
+    }
+    command.args.push(database.clone())
+    command.args.push(sql.clone())
     let result = try { std.sys.Process.run(command)? } catch {
         std.sys.Nonzero { output } => fail BuildError { path: database.clone(), message: output.stderr.trim() },
         _ => ?
@@ -33,44 +42,95 @@ fn sqlite(database: str, sql: str) -> str needs { std.sys.Process } fails { Buil
     result.stdout.trim()
 }
 
-fn migrate(site: str, postgres_configured: bool) -> u64 needs { std.sys.Fs, std.sys.Process } fails { BuildError, std.sys.IoError, std.Malformed } {
-    let source = std.path.join(site, "migrations")
-    if !std.sys.Fs.exists(source)? { return 0 }
-    let postgres = std.path.join(source, "postgres")
-    if std.sys.Fs.exists(postgres)? {
-        if !postgres_configured {
-            fail BuildError { path: postgres, message: "Set PGDATABASE to the target PostgreSQL database" }
-        }
-        return migrate_postgres(postgres)?
-    }
+fn migration_directory(site: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let sqlite = std.path.join(site, "migrations")
+    let postgres = std.path.join(sqlite, "postgres")
+    if std.sys.Fs.exists(postgres)? { postgres } else { sqlite }
+}
+
+fn migration_names(directory: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
     let files: Vec<str> = []
-    for entry in std.sys.Fs.list(source)? {
+    for entry in std.sys.Fs.list(directory)? {
         if entry.kind is .File && entry.name.ends_with(".sql") { files.push(entry.name.clone()) }
     }
     files.sort()
+    files
+}
+
+struct MigrationSource {
+    name: str,
+    path: str,
+    sql: str,
+    down: Option<str> = .None,
+}
+
+fn migration_sources(directory: str) -> Vec<MigrationSource> needs { std.sys.Fs } fails { BuildError, std.sys.IoError, std.Malformed } {
+    let sources: Vec<MigrationSource> = []
+    for name in migration_names(directory)? {
+        let path = std.path.join(directory, name)
+        let sql = std.sys.Fs.read_text(path)?
+        if sql.trim() == MIGRATION_DRAFT.trim() {
+            fail BuildError { path, message: "Write SQL before applying this migration" }
+        }
+        let down_path = std.path.join(std.path.join(directory, "down"), name)
+        let down: Option<str> = if std.sys.Fs.exists(down_path)? {
+            let rollback_sql = std.sys.Fs.read_text(down_path)?
+            if rollback_sql.trim().is_empty() || rollback_sql.trim() == MIGRATION_DRAFT.trim() {
+                fail BuildError { path: down_path, message: "Write the rollback SQL before applying this migration" }
+            }
+            .Some(rollback_sql)
+        } else {
+            .None
+        }
+        sources.push(MigrationSource { name: name.clone(), path, sql, down })
+    }
+    sources
+}
+
+fn lock_sqlite_migrations(data: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let lock = std.path.join(data, "migrate.lock")
+    std.sys.Fs.create_dir_mode(lock, 448u32)?
+    lock
+}
+
+fn unlock_sqlite_migrations(lock: str) needs { std.sys.Fs } {
+    try { std.sys.Fs.remove_tree(lock)? } catch { std.sys.IoError { .. } => {} }
+}
+
+fn migrate(site: str, postgres_configured: bool) -> u64 needs { std.sys.Fs, std.sys.Process } fails { BuildError, std.sys.IoError, std.Malformed } {
+    let source = migration_directory(site)?
+    if !std.sys.Fs.exists(source)? { return 0 }
+    if source != std.path.join(site, "migrations") {
+        if !postgres_configured {
+            fail BuildError { path: source, message: "Set PGDATABASE to the target PostgreSQL database" }
+        }
+        return migrate_postgres(source)?
+    }
+    let files = migration_sources(source)?
     if files.is_empty() { return 0 }
 
     let data = std.path.join(site, DATA_DIR)
     if !std.sys.Fs.exists(data)? { std.sys.Fs.create_dir_mode(data, 448u32)? }
-    let lock = std.path.join(data, "migrate.lock")
-    std.sys.Fs.create_dir_mode(lock, 448u32)?
-    defer {
-        try { std.sys.Fs.remove_tree(lock)? } catch { std.sys.IoError { .. } => {} }
-    }
+    let lock = lock_sqlite_migrations(data)?
+    defer unlock_sqlite_migrations(lock)
     let database = std.path.join(std.sys.Fs.resolve(data)?, DATABASE)
-    let _ = sqlite(database, "CREATE TABLE IF NOT EXISTS type_o_migrations (name TEXT PRIMARY KEY, source TEXT NOT NULL);")?
+    let _ = sqlite(database, r#"CREATE TABLE IF NOT EXISTS type_o_migrations (name TEXT PRIMARY KEY, source TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS type_o_migration_steps (
+    ordinal INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE REFERENCES type_o_migrations(name), down_source TEXT
+);"#)?
     let applied = 0u64
     for file in files {
-        let path = std.path.join(source, file)
-        let sql = std.sys.Fs.read_text(path)?
-        let name = sql_text(file)
+        let path = file.path.clone()
+        let sql = file.sql.clone()
+        let name = sql_text(file.name)
         let value = sql_text(sql)
         let state = sqlite(database, "SELECT CASE WHEN source = $value THEN 'same' ELSE 'changed' END FROM type_o_migrations WHERE name = $name;")?
         if state == "same" { continue }
         if state == "changed" {
             fail BuildError { path, message: "Applied migrations are immutable; add a new migration" }
         }
-        let _ = sqlite(database, "PRAGMA foreign_keys=ON; BEGIN IMMEDIATE;\n$sql\n;INSERT INTO type_o_migrations VALUES ($name, $value);\nCOMMIT;")?
+        let down = if file.down is .Some(rollback_sql) { sql_text(rollback_sql) } else { "NULL" }
+        let _ = sqlite(database, "PRAGMA foreign_keys=ON; BEGIN IMMEDIATE;\n$sql\n;INSERT INTO type_o_migrations VALUES ($name, $value);\nINSERT INTO type_o_migration_steps(name, down_source) VALUES ($name, $down);\nCOMMIT;")?
         applied = applied + 1
     }
     applied

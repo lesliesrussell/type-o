@@ -33,12 +33,17 @@ const root = "../"
           <tr><td><code>dev [site] [port]</code></td><td>Apply migrations, build, and rebuild when watched files change on a request.</td></tr>
           <tr><td><code>preview [site] [port]</code></td><td>Serve the existing build for local inspection.</td></tr>
           <tr><td><code>serve [site] [port]</code></td><td>Run a built app with its configured public origin and optional identity proxy.</td></tr>
+          <tr><td><code>generate migration &lt;name&gt; [site] [--reversible]</code></td><td>Create a draft SQL file after existing migrations. With <code>--reversible</code>, also create a matching file in its <code>down/</code> directory.</td></tr>
+          <tr><td><code>generate resource &lt;name&gt; &lt;field:type&gt;... [--site &lt;dir&gt;]</code></td><td>Generate a Blood model, named list and edit routes, native forms, tests, and a paired SQL migration. Field types are <code>text</code> and <code>integer</code>.</td></tr>
+          <tr><td><code>migrations [site] [--json] [--check]</code></td><td>Compare migration files with the database history. Status is read-only. With <code>--check</code>, exit 1 if any migration is pending, a draft, modified, or missing.</td></tr>
           <tr><td><code>migrate [site]</code></td><td>Apply ordered SQL migrations. SQLite uses <code>migrations/*.sql</code>. PostgreSQL uses <code>migrations/postgres/*.sql</code>.</td></tr>
+          <tr><td><code>rollback [site]</code></td><td>Reverse the latest recorded migration using the rollback SQL saved when it was applied.</td></tr>
           <tr><td><code>report [site]</code></td><td>Use DuckDB to emit daily tracker activity counts per project as CSV.</td></tr>
           <tr><td><code>help</code>, <code>--version</code></td><td>Print usage or the CLI version.</td></tr>
         </tbody>
       </table></div>
       <p><code>routes --json</code> emits one array sorted by path and route kind. Records contain <code>path</code>, <code>methods</code>, <code>kind</code>, <code>handler</code>, <code>name</code>, <code>execution</code>, <code>authenticated</code>, and <code>shadowed_by</code>. For static pages, <code>handler</code> is the HTML file path within the build. A nonempty <code>shadowed_by</code> names the action pattern that handles the canonical URL first.</p>
+      <p><code>migrations --json</code> reports the <code>engine</code>, a <code>ready</code> boolean, and a <code>migrations</code> array ordered by filename. Each entry has a <code>name</code> and a <code>status</code> of <code>applied</code>, <code>pending</code>, <code>draft</code>, <code>modified</code>, or <code>missing</code>. A PostgreSQL project uses the same connection environment as <code>migrate</code>.</p>
     </section>
 
     <section id="templates">
