@@ -70,7 +70,9 @@ the command stops.
 
 The generator creates a model, named routes, native create and edit forms,
 tests, and the paired migration. The collection shows 50 records per page
-within the current actor’s scope. Run `type-o routes ./tracker` after building
+within the current actor’s scope. Create and edit return field errors with
+submitted values intact. A successful write commits its audit entry in
+the same transaction. Run `type-o routes ./tracker` after building
 to inspect the generated endpoints. Start with the [resource guide](https://lesliesrussell.github.io/type-o/start/#generate-a-resource)
 for the route, authentication settings, and backend requirements.
 
@@ -150,6 +152,12 @@ Use `has_many` and `belongs_to` to batch integer relationship keys in one
 query per nonempty call. Apply the relevant owner or project scope with
 each query and relationship lookup. Run `python3 tools/check-models.py`
 with PostgreSQL tools on PATH to check parity against disposable databases.
+
+Use `insert_validated` and `update_validated` to run a Blood validator before
+writing. Use `transaction` for a unit of work that includes the model,
+related records, and audit entries. A database error returned from the
+transaction callback rolls back every write inside it. The integration
+suite verifies this through a generated edit on both databases.
 
 [Database model guide](https://lesliesrussell.github.io/type-o/reference/#sqlite-models)
 [SQLite RETURNING](https://sqlite.org/lang_returning.html)

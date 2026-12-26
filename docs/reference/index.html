@@ -48,6 +48,16 @@ struct Issue &#123;
 &#125;</code></pre>
   <p>Inside a Blood action with a SQLite connection, call <code>insert_model(db, "issues", Issue &#123; project_id: 1, title: "Check keyboard access" &#125;)</code> in the <code>type_o_sqlite</code> namespace. SQLite assigns the ID and returns the saved model. <code>find_model(db, "issues", Issue &#123;&#125;, id, filters)</code> and <code>update_model(db, "issues", issue, filters)</code> return an optional model. Each <code>ModelFilter</code> matches a model column against a bound value. Immutable fields are set on insert and skipped by updates.</p>
   <p>Use <a href="../start/#generate-a-resource"><code>type-o generate resource</code></a> to generate a working model, action routes, forms, tests, and paired migrations from a field list.</p>
+  <h3 id="validate-models">Validate and save models</h3>
+  <p>Declare a validator in Blood and pass it to <code>insert_validated</code> or <code>update_validated</code>. Use model field names so actions can associate issues with their form controls.</p>
+  <pre><code>fn validate_issue(issue: Issue) -> Vec&lt;type_o_sqlite.ModelIssue&gt; &#123;
+    let issues: Vec&lt;type_o_sqlite.ModelIssue&gt; = []
+    type_o_sqlite.require_model_field(mut issues, "title",
+        !issue.title.trim().is_empty(), "Enter a title.")
+    issues
+&#125;</code></pre>
+  <p>To save a model and related rows atomically, run the checked save inside <code>transaction</code> on its callback connection. After a successful save, issue the dependent writes on the same connection. Return a database error from the callback if any required write fails. Generated actions use this pattern for audit entries and keep their owner and revision filters on updates.</p>
+  <p><a href="../api/#model-validation">Validation and transaction API</a></p>
   <h3 id="query-models">Query and page models</h3>
   <p>The examples below use the <code>type_o_sqlite</code> namespace. The PostgreSQL adapter exposes the same helpers in <code>type_o_postgres</code>.</p>
   <pre><code>let scope = ModelPredicate &#123; column: "project_id", value: .Integer &#123; value: 1 &#125; &#125;

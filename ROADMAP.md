@@ -16,7 +16,9 @@ regressions.
   routes, native forms, validation, and tests.
 - [x] Share scoped model queries, cursor pagination, and batched relationships
   across SQLite and PostgreSQL. Use cursor pagination in generated resources.
-- [ ] Provide reusable model validation and transaction boundaries.
+- [x] Share model validation and transactional writes across both adapters.
+  Generated create and edit actions return field errors, check revisions,
+  and commit the record and its audit entry together.
 - [ ] Document request-level tests, application configuration, and deploy and
   recovery workflows for generated applications.
 

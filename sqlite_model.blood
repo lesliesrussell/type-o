@@ -18,6 +18,27 @@ pub struct ModelFilter {
     value: Value,
 }
 
+pub struct ModelIssue {
+    field: str,
+    message: str,
+}
+
+pub fn require_model_field(mut issues: Vec<ModelIssue>, field: str, valid: bool, message: str) {
+    if !valid { issues.push(ModelIssue { field: field.clone(), message: message.clone() }) }
+}
+
+pub fn insert_validated<T: Model + std.Json>(db: Connection, table: str, model: T, validate: |T| -> Vec<ModelIssue>) -> Result<T, Vec<ModelIssue>> needs { Native } fails { Error } {
+    let issues = validate(model)
+    if !issues.is_empty() { return .Err(issues) }
+    .Ok(insert_model(db, table, model)?)
+}
+
+pub fn update_validated<T: Model + std.Json>(db: Connection, table: str, model: T, validate: |T| -> Vec<ModelIssue>, filters: Vec<ModelFilter> = []) -> Result<Option<T>, Vec<ModelIssue>> needs { Native } fails { Error } {
+    let issues = validate(model)
+    if !issues.is_empty() { return .Err(issues) }
+    .Ok(update_model(db, table, model, filters)?)
+}
+
 fn identifier(name: str) -> str fails { Error } {
     if name.is_empty() { fail Error { operation: "invalid model identifier", code: MISMATCH } }
     for index in 0..name.len() {

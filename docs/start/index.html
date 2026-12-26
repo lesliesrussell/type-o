@@ -43,6 +43,7 @@
 ./type-o test ./notebook
 ./type-o dev ./notebook</code></pre>
   <p>Open <code>/tasks/</code> to create records, and follow a record link to edit it. The generator creates a Blood model, named routes, forms, validation, tests, and a reversible migration. Text and signed integer fields are supported. The generated list starts with the newest 50 records in the current actor’s scope. Follow Older records to continue through the collection. The action package lives under <code>src/actions/tasks/</code>. After building, run <code>./type-o routes ./notebook</code> to inspect its named routes.</p>
+  <p>Give each text field a value and each integer field a signed integer. Invalid submissions return HTTP 422 with the draft and field messages. A stale edit returns HTTP 409. Each successful create or edit records the ID, actor, revision, and event in <code>typeo_audit_&lt;name&gt;</code> in the same transaction as the resource write.</p>
   <p>The generated contract is public by default. Set <code>authenticated</code> to true and run the app through the identity gateway for per-account records. For PostgreSQL, run the generator in a project with a <code>migrations/postgres/</code> directory and set the normal libpq connection variables.</p>
   <h2>Build and check</h2>
   <pre><code>./type-o build notebook

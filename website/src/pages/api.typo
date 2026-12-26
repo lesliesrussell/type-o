@@ -141,6 +141,16 @@ const root = "../"
         </tbody>
       </table></div>
       <p>Use bound <code>Value</code> parameters. Write SQLite placeholders as <code>?</code> or use sequential <code>$1</code>, <code>$2</code> for shared statements. PostgreSQL uses numbered placeholders. Model structs derive <code>std.Json</code> and the adapter’s <code>Model</code>, declare <code>id: i64</code>, and use matching column names with non-null <code>i64</code> or <code>str</code> values. Use <code>ModelFilter &#123; column, value &#125;</code> to apply an additional constraint such as project ID or revision.</p>
+      <h3 id="model-validation">Model validation and atomic writes</h3>
+      <div class="api-table"><table>
+        <thead><tr><th scope="col">Operation</th><th scope="col">Behavior</th></tr></thead>
+        <tbody>
+          <tr><td><code>require_model_field(mut issues, field, valid, message)</code></td><td>Append a <code>ModelIssue</code> with a field name and message when the condition is false.</td></tr>
+          <tr><td><code>insert_validated(db, table, model, validate)</code></td><td>Return <code>Result&lt;T, Vec&lt;ModelIssue&gt;&gt;</code>. Run the validator before issuing SQL.</td></tr>
+          <tr><td><code>update_validated(db, table, model, validate, filters = [])</code></td><td>Return <code>Result&lt;Option&lt;T&gt;, Vec&lt;ModelIssue&gt;&gt;</code>. An empty option means no row matched the ID and filters.</td></tr>
+        </tbody>
+      </table></div>
+      <p>The validator is a Blood callback from the model to a vector of issues. An empty vector permits the write. Database failures are reported through the adapter’s <code>Error</code> channel. Call the model helpers and related SQL writes on the connection passed to <code>transaction</code>. Return <code>.Err(database_error)</code> from the transaction callback to roll back. Returning <code>.Ok(...)</code> commits, so handle an unsuccessful validation or revision check before making related writes.</p>
       <h3 id="model-queries">Model queries and relationships</h3>
       <div class="api-table"><table>
         <thead><tr><th scope="col">Operation</th><th scope="col">Behavior</th></tr></thead>

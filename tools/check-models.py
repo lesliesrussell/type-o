@@ -2,10 +2,12 @@
 """Check model query and resource pagination parity with disposable databases."""
 
 import argparse
+from http.client import HTTPConnection
 from pathlib import Path
 import re
 import runpy
 import sqlite3
+from urllib.parse import urlencode
 from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -73,7 +75,7 @@ def check_models(exe, directory, env, backend):
     run(exe, "new", site, "fieldnote", env=env)
     if postgres:
         (site / "migrations/postgres").mkdir(parents=True)
-    run(exe, "generate", "resource", "entries", "title:text", "--site", site, env=env)
+    run(exe, "generate", "resource", "entries", "title:text", "points:integer", "--site", site, env=env)
     action = site / "src/actions/entries"
     native = "type_o_pg" if postgres else "type_o_sqlite"
     counter = native + "_test_query_calls"
@@ -91,6 +93,14 @@ def check_models(exe, directory, env, backend):
         MODEL_TEST.replace("DATABASE", f"type_o_{backend}").replace("COUNTER", counter)
         .replace("OPEN", "open()" if postgres else 'open(":memory:", true)')
     )
+    main = action / "main.blood"
+    source = main.read_text()
+    hook = '                let event = if created'
+    assert source.count(hook) == 1
+    # Extend the generated transaction with a second application write.
+    main.write_text(source.replace(hook,
+        f'                type_o_{backend}.execute(connection, "UPDATE resource_totals SET writes = writes + 1")?\n'
+        + hook))
     assert "passed" in run(exe, "test", site, env=env)
 
     run(exe, "migrate", site, env=env)
@@ -98,21 +108,43 @@ def check_models(exe, directory, env, backend):
         WITH RECURSIVE numbers(n) AS (
             SELECT 1 UNION ALL SELECT n + 1 FROM numbers WHERE n < 51
         )
-        INSERT INTO type_o_entries(id, owner, revision, title)
-        SELECT n, '', 1, 'Visible ' || CAST(n AS TEXT) FROM numbers;
-        INSERT INTO type_o_entries(id, owner, revision, title) VALUES (52, 'other', 1, 'Hidden entry');
+        INSERT INTO type_o_entries(id, owner, revision, title, points)
+        SELECT n, '', 1, 'Visible ' || CAST(n AS TEXT), 0 FROM numbers;
+        INSERT INTO type_o_entries(id, owner, revision, title, points) VALUES (52, 'other', 1, 'Hidden entry', 0);
+        CREATE TABLE resource_totals(writes INTEGER NOT NULL);
+        INSERT INTO resource_totals VALUES (0);
     """
+    def sql(statement):
+        if postgres:
+            return run("psql", "-qAtc", statement, env=env).strip()
+        with sqlite3.connect(site / ".type-o-data/app.sqlite3") as db:
+            return "\n".join("|".join(map(str, row)) for row in db.execute(statement))
+
     if postgres:
-        run("psql", "-qc", seed, env=env)
+        sql(seed)
+        sql("SELECT setval(pg_get_serial_sequence('type_o_entries', 'id'), 52)")
     else:
         with sqlite3.connect(site / ".type-o-data/app.sqlite3") as db:
             db.executescript(seed)
+
     run(exe, "build", site, env=env)
     port = AUTH["port"]()
 
     def get(path):
         with urlopen(f"http://127.0.0.1:{port}{path}", timeout=5) as response:
             return response.read().decode()
+
+    def post(**fields):
+        connection = HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            connection.request("POST", "/_actions/entries", urlencode(fields), {
+                "Origin": f"http://127.0.0.1:{port}",
+                "Content-Type": "application/x-www-form-urlencoded",
+            })
+            response = connection.getresponse()
+            return response.status, response.getheader("Location"), response.read().decode()
+        finally:
+            connection.close()
 
     with AUTH["process"](backend, [exe, "preview", site, str(port)], directory, env, port):
         first = get("/entries/")
@@ -121,7 +153,33 @@ def check_models(exe, directory, env, backend):
         second = get("/entries/?before=2")
         assert second.count(">Visible ") == 1 and ">Visible 1<" in second
         assert "Newest records" in second and "Older records" not in second
-    print(f"{backend}: scoped model cursor, one SELECT per nonempty relationship, and resource pagination passed")
+        status, path, _ = post(field1="Created", field2="4")
+        assert (status, path) == (303, "/entries/53/")
+        state = "SELECT title, points, revision FROM type_o_entries WHERE id = 53"
+        audits = "SELECT revision, event FROM typeo_audit_entries WHERE record_id = 53 ORDER BY revision"
+        totals = "SELECT writes FROM resource_totals"
+        assert sql(state) == "Created|4|1" and sql(audits) == "1|created" and sql(totals) == "1"
+
+        status, _, body = post(record=53, revision=1, field1="   ", field2="12")
+        assert status == 422 and "Enter a value." in body and 'value="   "' in body and 'value="12"' in body
+        assert 'aria-describedby="field1-error"' in body
+        assert sql(state) == "Created|4|1" and sql(audits) == "1|created" and sql(totals) == "1"
+        status, _, body = post(record=53, revision=1, field1="Draft", field2="bad")
+        assert status == 422 and "Enter an integer." in body and 'value="Draft"' in body
+
+        # Occupy the next audit key so its insert fails after both earlier writes.
+        sql("INSERT INTO typeo_audit_entries VALUES (53, 2, '', 'block')")
+        assert post(record=53, revision=1, field1="Rollback", field2="5")[0] == 500
+        assert sql(state) == "Created|4|1" and sql(audits) == "1|created\n2|block" and sql(totals) == "1"
+        sql("DELETE FROM typeo_audit_entries WHERE record_id = 53 AND revision = 2")
+
+        assert post(record=53, revision=1, field1="Edited", field2="5")[0] == 303
+        assert post(record=53, revision=1, field1="Stale", field2="6")[0] == 409
+        assert sql(state) == "Edited|5|2" and sql(audits) == "1|created\n2|edited" and sql(totals) == "2"
+
+    assert "Rolled back" in run(exe, "rollback", site, env=env)
+    assert "Applied 1" in run(exe, "migrate", site, env=env)
+    print(f"{backend}: scoped queries, batched relationships, generated validation, locking, and atomic writes passed")
 
 
 if __name__ == "__main__":
