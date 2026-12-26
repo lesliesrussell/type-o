@@ -86,6 +86,17 @@ Set `tracker/site.url` to the app's HTTPS origin. Deploy behind the authenticate
 Caddy configuration and provision projects and memberships as described in the
 [team tracker deployment guide](https://lesliesrussell.github.io/type-o/deploy/#team-tracker).
 
+## Map SQLite rows to Blood models
+
+The SQLite starters include a model helper for typed inserts, lookups, and
+updates. Derive `std.Json` and `type_o_sqlite.Model` on a struct with an
+`id: i64` and named `i64` or `str` columns. Use an `INTEGER PRIMARY KEY` named
+`id` in the SQL migration. The tracker uses bound project and revision
+filters for issue edits and writes activity in the same transaction.
+Model writes require SQLite 3.35 or newer.
+[SQLite model guide](https://lesliesrussell.github.io/type-o/reference/#sqlite-models)
+[SQLite RETURNING](https://sqlite.org/lang_returning.html)
+
 ## Build the framework fixture
 
 The root `src/` and `public/` directories form an integration fixture for native

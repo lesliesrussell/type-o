@@ -69,6 +69,8 @@ Production workflow milestones verified. Continue with Blood-authored browser fe
 ## Prove it on a team app
 
 - [x] Build the SQLite team issue tracker using the public type-o APIs.
+- [x] Add a Blood SQLite model derive for typed inserts, lookups, and updates.
+  The tracker uses it for issues and keeps project scopes and revision checks.
 - [x] Integrate gateway identities, project roles, search, issue activity, and
   live project lists.
 - [x] Verify per-account access and conflicting edits in separate Chromium

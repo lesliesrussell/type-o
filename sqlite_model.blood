@@ -1,0 +1,220 @@
+namespace type_o
+
+const SQLITE_MODEL_SOURCE: str = r##"namespace type_o_sqlite
+
+pub struct ModelOptions {
+    immutable: bool = false,
+}
+
+@deriver(derive_model, attrs: ModelOptions)
+pub trait Model {
+    fn model_columns(model: Self) -> str from {};
+}
+
+@derive(std.Json)
+struct ModelColumn {
+    name: str,
+    kind: str,
+    immutable: bool,
+}
+
+pub fn derive_model(schema: std.meta.Schema) -> std.meta.DerivePlan {
+    try {
+        let columns: Vec<ModelColumn> = []
+        let key = false
+        for field in schema.fields() {
+            let kind = match std.meta.ty_node(schema, field.ty) {
+                .Scalar { kind: .I64 } => "integer",
+                .Str => "text",
+                _ => fail std.meta.Refused { field: field.name.clone(), reason: "SQLite model fields support i64 and str" },
+            }
+            if field.name == "id" {
+                if kind != "integer" {
+                    fail std.meta.Refused { field: "id", reason: "SQLite models require id: i64" }
+                }
+                key = true
+            }
+            columns.push(ModelColumn {
+                name: field.name.clone(),
+                kind,
+                immutable: std.meta.attr_bool(field.attrs, "immutable")?,
+            })
+        }
+        if !key || columns.len() < 2 {
+            fail std.meta.Refused { field: "id", reason: "Declare id: i64 and at least one other model field" }
+        }
+        let builder = std.meta.builder(schema)
+        let body = std.meta.str_lit(mut builder, std.json.encode(columns))
+        std.meta.emit_one(builder, "model_columns", .Default, body)
+    } catch {
+        std.meta.Refused { field, reason } => .Refuse { field, reason }
+    }
+}
+
+pub struct ModelFilter {
+    column: str,
+    value: Value,
+}
+
+fn identifier(name: str) -> str fails { Error } {
+    if name.is_empty() { fail Error { operation: "invalid model identifier", code: MISMATCH } }
+    for index in 0..name.len() {
+        let byte = name.byte(index)
+        let letter = (byte >= 65u8 && byte <= 90u8) || (byte >= 97u8 && byte <= 122u8)
+        if !(letter || byte == 95u8 || (index > 0 && byte >= 48u8 && byte <= 57u8)) {
+            fail Error { operation: "invalid model identifier", code: MISMATCH }
+        }
+    }
+    "[$name]"
+}
+
+fn columns_for<T: Model>(model: T) -> Vec<ModelColumn> fails { Error } {
+    try { std.json.decode<Vec<ModelColumn>>(model.model_columns())? } catch {
+        std.json.Bad { .. } => fail Error { operation: "decode model declaration", code: MISMATCH }
+    }
+}
+
+fn selection(columns: Vec<ModelColumn>) -> str fails { Error } {
+    let names = ""
+    for column in columns {
+        if !names.is_empty() { names.push(", ") }
+        names.push(identifier(column.name)?)
+    }
+    names
+}
+
+fn conditions(columns: Vec<ModelColumn>, filters: Vec<ModelFilter>, mut values: Vec<Value>) -> str fails { Error } {
+    let sql = " WHERE [id] = ?"
+    for filter in filters {
+        let found = false
+        for column in columns {
+            if column.name == filter.column { found = true; break }
+        }
+        if !found { fail Error { operation: "unknown model filter column", code: MISMATCH } }
+        let name = identifier(filter.column)?
+        sql.push(" AND $name = ?")
+        values.push(filter.value.clone())
+    }
+    sql
+}
+
+fn model_value(cursor: std.json.Cursor, column: ModelColumn) -> Value fails { Error } {
+    try {
+        let value = cursor.field(column.name)?
+        if column.kind == "integer" {
+            .Integer { value: value.as_i64()? }
+        } else {
+            .Text { value: value.as_str()? }
+        }
+    } catch {
+        std.json.Bad { .. } => fail Error { operation: "encode model column", code: MISMATCH }
+    }
+}
+
+fn read_model<T: std.Json>(row: Row, columns: Vec<ModelColumn>) -> T fails { Error } {
+    let object = "{"
+    for index in 0..columns.len() {
+        let column = columns[index]
+        if index > 0 { object.push(",") }
+        let name = std.json.encode(column.name)
+        let value = if column.kind == "integer" {
+            std.json.encode(integer(row, index)?)
+        } else {
+            std.json.encode(text(row, index)?)
+        }
+        object.push("$name:$value")
+    }
+    object.push("}")
+    try { std.json.decode<T>(object)? } catch {
+        std.json.Bad { .. } => fail Error { operation: "decode model row", code: MISMATCH }
+    }
+}
+
+pub fn find_model<T: Model + std.Json>(database: Connection, table: str, model: T, id: i64, filters: Vec<ModelFilter> = []) -> Option<T> needs { Native } fails { Error } {
+    let columns = columns_for(model)?
+    let table_name = identifier(table)?
+    let fields = selection(columns)?
+    let values: Vec<Value> = [.Integer { value: id }]
+    let clause = conditions(columns, filters, mut values)?
+    let rows = query(database, "SELECT $fields FROM $table_name$clause LIMIT 1", values)?
+    if rows.is_empty() { return .None }
+    .Some(read_model<T>(rows[0], columns)?)
+}
+
+pub fn insert_model<T: Model + std.Json>(database: Connection, table: str, model: T) -> T needs { Native } fails { Error } {
+    let columns = columns_for(model)?
+    let table_name = identifier(table)?
+    let fields = selection(columns)?
+    let bytes = std.bytes.of_str(std.json.encode(model))
+    let cursor = std.json.Cursor.new(bytes.view_of())
+    let names = ""
+    let slots = ""
+    let values: Vec<Value> = []
+    for column in columns {
+        if column.name == "id" { continue }
+        if !names.is_empty() { names.push(", "); slots.push(", ") }
+        names.push(identifier(column.name)?)
+        slots.push("?")
+        values.push(model_value(cursor, column)?)
+    }
+    let rows = query(database, "INSERT INTO $table_name ($names) VALUES ($slots) RETURNING $fields", values)?
+    if rows.len() != 1 { fail Error { operation: "insert model did not return one row", code: MISMATCH } }
+    read_model<T>(rows[0], columns)?
+}
+
+pub fn update_model<T: Model + std.Json>(database: Connection, table: str, model: T, filters: Vec<ModelFilter> = []) -> Option<T> needs { Native } fails { Error } {
+    let columns = columns_for(model)?
+    let table_name = identifier(table)?
+    let fields = selection(columns)?
+    let bytes = std.bytes.of_str(std.json.encode(model))
+    let cursor = std.json.Cursor.new(bytes.view_of())
+    let assignments = ""
+    let values: Vec<Value> = []
+    let key: Value = .Null
+    for column in columns {
+        if column.name == "id" {
+            key = model_value(cursor, column)?
+        } else if !column.immutable {
+            if !assignments.is_empty() { assignments.push(", ") }
+            let name = identifier(column.name)?
+            assignments.push("$name = ?")
+            values.push(model_value(cursor, column)?)
+        }
+    }
+    if assignments.is_empty() { fail Error { operation: "model has no updatable columns", code: MISMATCH } }
+    values.push(key)
+    let clause = conditions(columns, filters, mut values)?
+    let rows = query(database, "UPDATE $table_name SET $assignments$clause RETURNING $fields", values)?
+    if rows.is_empty() { return .None }
+    .Some(read_model<T>(rows[0], columns)?)
+}
+
+@derive(std.Json, Model)
+struct ModelFixture {
+    title: str = "",
+    @Model(immutable) owner: str = "",
+    revision: i64 = 1,
+    id: i64 = 0,
+}
+
+test "models bind values and update only within their filters" {
+    provide { Native } {
+        let db = open(":memory:", true)?
+        defer close(move db)
+        execute(db, "CREATE TABLE records(id INTEGER PRIMARY KEY, owner TEXT NOT NULL, title TEXT NOT NULL, revision INTEGER NOT NULL)")?
+        let created = insert_model(db, "records", ModelFixture { title: "A 'title' with ☀", owner: "alice" })?
+        assert created.id == 1 && created.revision == 1
+        let scope = ModelFilter { column: "owner", value: .Text { value: "alice" } }
+        let found = find_model(db, "records", ModelFixture {}, created.id, [scope.clone()])?
+        let .Some(found) = found else { assert false; return }
+        assert found.title == created.title
+        let replacement = ModelFixture { id: created.id, title: "Changed", owner: "bob", revision: 2 }
+        let expected = ModelFilter { column: "revision", value: .Integer { value: 1 } }
+        let updated = update_model(db, "records", replacement, [scope.clone(), expected.clone()])?
+        let .Some(updated) = updated else { assert false; return }
+        assert updated.title == "Changed" && updated.owner == "alice" && updated.revision == 2
+        assert update_model(db, "records", replacement, [scope, expected])?.is_none()
+        assert find_model(db, "records", ModelFixture {}, created.id + 1)?.is_none()
+    }
+}
+"##
