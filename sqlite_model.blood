@@ -102,6 +102,94 @@ fn model_value(cursor: std.json.Cursor, column: type_o_model.ModelColumn) -> Val
     }
 }
 
+pub fn editable_fields<T: Model>(model: T) -> Vec<type_o_model.ModelColumn> fails { Error } {
+    let fields: Vec<type_o_model.ModelColumn> = []
+    for column in columns_for(model)? {
+        if column.editable { fields.push(column.clone()) }
+    }
+    fields
+}
+
+pub fn editable_contract<T: Model>(model: T, fields: str) -> str fails { Error } {
+    if !fields.starts_with("[") || !fields.ends_with("]") {
+        fail Error { operation: "invalid action field declaration", code: MISMATCH }
+    }
+    let json = fields[0..fields.len() - 1].clone()
+    for column in editable_fields(model)? {
+        if json.len() > 1 { json.push(",") }
+        let name = std.json.encode(column.form_name)
+        json.push("{\"name\":$name,\"draft\":true,\"max_bytes\":${column.max_bytes}}")
+    }
+    json.push("]")
+    json
+}
+
+pub fn draft_value(draft: Vec<type_o_model.DraftField>, name: str) -> str {
+    for entry in draft {
+        if entry.name == name { return entry.value.clone() }
+    }
+    ""
+}
+
+pub fn record_draft<T: Model + std.Json>(model: T) -> Vec<type_o_model.DraftField> fails { Error } {
+    let fields = editable_fields(model)?
+    let bytes = std.bytes.of_str(std.json.encode(model))
+    let cursor = std.json.Cursor.new(bytes.view_of())
+    let draft: Vec<type_o_model.DraftField> = []
+    for column in fields {
+        let value = match model_value(cursor, column)? {
+            .Integer { value } => "$value",
+            .Text { value } => value,
+            _ => fail Error { operation: "read editable field", code: MISMATCH },
+        }
+        draft.push(type_o_model.DraftField { name: column.form_name.clone(), value })
+    }
+    draft
+}
+
+fn edited_value(column: type_o_model.ModelColumn, raw: str, existing: str, mut issues: Vec<ModelIssue>) -> str {
+    let value = raw.trim()
+    let message = if raw.len() > column.max_bytes {
+        "Enter no more than ${column.max_bytes} bytes."
+    } else if value.is_empty() && !column.optional {
+        "Enter a value."
+    } else if column.kind == "text" {
+        return std.json.encode(value)
+    } else if value.is_empty() {
+        return existing.clone()
+    } else {
+        try { return std.json.encode(std.num.parse_i64(value)?) } catch { _ => "Enter an integer." }
+    }
+    issues.push(ModelIssue { field: column.name.clone(), message })
+    existing.clone()
+}
+
+pub fn edit_record<T: Model + std.Json>(model: T, draft: Vec<type_o_model.DraftField>) -> Result<T, Vec<ModelIssue>> fails { Error } {
+    let columns = columns_for(model)?
+    let bytes = std.bytes.of_str(std.json.encode(model))
+    let cursor = std.json.Cursor.new(bytes.view_of())
+    let issues: Vec<ModelIssue> = []
+    let json = "{"
+    for column in columns {
+        let existing = match model_value(cursor, column)? {
+            .Integer { value } => std.json.encode(value),
+            .Text { value } => std.json.encode(value),
+            _ => fail Error { operation: "read editable field", code: MISMATCH },
+        }
+        let value = if column.editable {
+            edited_value(column, draft_value(draft, column.form_name), existing, mut issues)
+        } else { existing }
+        if json.len() > 1 { json.push(",") }
+        let name = std.json.encode(column.name)
+        json.push("$name:$value")
+    }
+    if !issues.is_empty() { return .Err(issues) }
+    json.push("}")
+    try { .Ok(std.json.decode<T>(json)?) } catch {
+        std.json.Bad { .. } => fail Error { operation: "decode edited model", code: MISMATCH }
+    }
+}
+
 fn read_model<T: std.Json>(row: Row, columns: Vec<type_o_model.ModelColumn>) -> T fails { Error } {
     let object = "{"
     for index in 0..columns.len() {
@@ -219,6 +307,11 @@ const MODEL_METADATA_SOURCE: str = r##"namespace type_o_model
 
 pub struct ModelOptions {
     immutable: bool = false,
+    editable: bool = false,
+    form_name: str = "",
+    label: str = "",
+    max_bytes: i64 = 240,
+    optional: bool = false,
 }
 
 @derive(std.Json)
@@ -226,6 +319,17 @@ pub struct ModelColumn {
     name: str,
     kind: str,
     immutable: bool,
+    editable: bool = false,
+    form_name: str = "",
+    label: str = "",
+    max_bytes: u64 = 240,
+    optional: bool = false,
+}
+
+@derive(std.Json)
+pub struct DraftField {
+    name: str,
+    value: str,
 }
 
 pub fn derive_model(schema: std.meta.Schema) -> std.meta.DerivePlan {
@@ -244,10 +348,32 @@ pub fn derive_model(schema: std.meta.Schema) -> std.meta.DerivePlan {
                 }
                 key = true
             }
+            let immutable = std.meta.attr_bool(field.attrs, "immutable")?
+            let editable = std.meta.attr_bool(field.attrs, "editable")?
+            let alias = std.meta.attr_str(field.attrs, "form_name", "")?
+            let form_name = if alias.is_empty() { field.name.replace("_", "-") } else { alias }
+            let custom_label = std.meta.attr_str(field.attrs, "label", "")?
+            let label = if custom_label.is_empty() && editable {
+                let first = std.text.ascii_upper_str(field.name[0..1].clone())
+                let rest = field.name[1..field.name.len()].clone().replace("_", " ")
+                "$first$rest"
+            } else { custom_label }
+            let limit = std.meta.attr_int(field.attrs, "max_bytes", 240)?
+            if editable && (immutable || field.name == "id" || field.name == "owner" || field.name == "revision") {
+                fail std.meta.Refused { field: field.name.clone(), reason: "Managed model columns cannot be editable" }
+            }
+            if editable && (limit < 1 || limit > 8192) {
+                fail std.meta.Refused { field: field.name.clone(), reason: "Editable field max_bytes must be 1 through 8192" }
+            }
             columns.push(ModelColumn {
                 name: field.name.clone(),
                 kind,
-                immutable: std.meta.attr_bool(field.attrs, "immutable")?,
+                immutable,
+                editable,
+                form_name,
+                label,
+                max_bytes: if editable { limit.to_u64() } else { 240 },
+                optional: std.meta.attr_bool(field.attrs, "optional")?,
             })
         }
         if !key || columns.len() < 2 {

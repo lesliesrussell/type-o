@@ -33,6 +33,8 @@ regressions.
   for denied writes.
 - [x] Generate private project attachments with bounded multipart uploads,
   authorized downloads, and durable cleanup on both database adapters.
+- [x] Derive native resource forms, typed validation, draft recovery, and
+  read-only details from editable Blood model fields.
 - [x] Share Blood application modules across HTTP actions, background workers,
   and tests so developers author each model, policy, and job payload once.
   - [x] Convert a generated project resource to shared definitions, including
@@ -45,6 +47,9 @@ regressions.
     conventional Rails Active Job workflow in the shared modules guide.
   - [ ] Compare the amount of application code in equivalent end-to-end
     Type-O and Rails project resource implementations.
+    - [x] Build the Type-O Project Inbox and measure the required Category
+      change through its form, migration, and worker.
+    - [ ] Build the same project inbox and Category change in Rails.
 
 ## Blood-native authoring
 

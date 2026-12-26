@@ -427,6 +427,13 @@ fn action_status(code: u64) -> str {
     }
 }
 
+fn action_markup(root: str, html: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    if html.contains(LIVE_MARKER) && std.sys.Fs.exists(std.path.join(root, "_islands/loader.js"))? {
+        return live_markup(html, "/")
+    }
+    html.clone()
+}
+
 fn send_action(client: std.os.Fd, mut trace: RequestLog, root: str, name: str, executable: str, body: [u8], headers: str, proxy_key: str, runtime: ActionRuntime, query: bool, head: bool, captures: Vec<PathValue> = [], upload: Option<UploadPayload> = .None) needs { std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
     let plain = "text/plain; charset=utf-8"
     trace.action = name.clone()
@@ -595,10 +602,10 @@ fn send_action(client: std.os.Fd, mut trace: RequestLog, root: str, name: str, e
                 trace.error = "action_missing_page"
                 respond(client, mut trace, "500 Internal Server Error", plain, "Missing action page\n", head)?
             } else {
-                respond(client, mut trace, status, "text/html; charset=utf-8", live_markup(page.html, "/"), head)?
+                respond(client, mut trace, status, "text/html; charset=utf-8", action_markup(root, page.html)?, head)?
             }
         } else {
-            respond(client, mut trace, "200 OK", "text/html; charset=utf-8", live_markup(html, "/"), head)?
+            respond(client, mut trace, "200 OK", "text/html; charset=utf-8", action_markup(root, html)?, head)?
         }
     } else {
         trace.error = "action_exit"

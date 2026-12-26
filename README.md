@@ -201,6 +201,13 @@ Run `type-o test notebook` to run the Blood tests in the action packages.
 
 For production, set `site.url` and follow the [SQLite release workflow](https://lesliesrussell.github.io/type-o/deploy/#sqlite-releases) for deployment, backup, and rollback. The database lives outside `dist/` and survives rebuilds.
 
+## Build the Project Inbox
+
+The [Project Inbox example](examples/project-inbox/README.md) is the Type-O side
+of the Rails workflow comparison. It includes project roles, private
+attachments, and a durable worker. Its upgrade adds a required field from
+form to worker and records the files and lines changed.
+
 ## Create a team issue tracker
 
 ```sh
@@ -239,6 +246,13 @@ updates. Derive `std.Json` and `type_o_sqlite.Model` on a struct with an
 `id` in the SQL migration. The tracker uses bound project and revision
 filters for issue edits and writes activity in the same transaction.
 Use `type_o_postgres.Model` with the PostgreSQL starter and an identity column in its migration. SQLite model writes require SQLite 3.35 or newer.
+In a generated resource, declare a field with
+`@type_o_sqlite.Model(editable, max_bytes: 64) category: str = ""` (or use
+`type_o_postgres.Model`). Type-O accepts the field in the native form, validates
+it, keeps the submitted draft when validation fails or a revision conflicts,
+and shows the saved value in read-only details. Add a migration for the column.
+If the field belongs in a queued job, update the payload and consumers explicitly.
+
 Use `query_models` for typed predicates, ordering, and cursor pagination.
 Use `has_many` and `belongs_to` to batch integer relationship keys in one
 query per nonempty call. Apply the relevant owner or project scope with

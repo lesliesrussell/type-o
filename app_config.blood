@@ -20,6 +20,7 @@ struct AppConfig {
     origin: str,
     database: AppDatabase = .None,
     port: u64 = 4321,
+    emit_browser_loader: bool = true,
     authentication: AppAuthentication = .Public,
 }
 
@@ -43,6 +44,7 @@ pub struct AppConfig {
     origin: str,
     database: Database = .None,
     port: u64 = 4321,
+    emit_browser_loader: bool = true,
     authentication: Authentication = .Public,
 }
 

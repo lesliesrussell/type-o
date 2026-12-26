@@ -206,6 +206,20 @@ const root = "../"
         </tbody>
       </table></div>
       <p>Use bound <code>Value</code> parameters. Write SQLite placeholders as <code>?</code> or use sequential <code>$1</code>, <code>$2</code> for shared statements. PostgreSQL uses numbered placeholders. Model structs derive <code>std.Json</code> and the adapter’s <code>Model</code>, declare <code>id: i64</code>, and use matching column names with non-null <code>i64</code> or <code>str</code> values. Use <code>ModelFilter &#123; column, value &#125;</code> to apply an additional constraint such as project ID or revision.</p>
+      <h3 id="editable-model-fields">Editable model fields</h3>
+      <p>In a generated resource model, add <code>@type_o_sqlite.Model(editable, max_bytes: 64) category: str = ""</code> and a migration for the column. Use <code>type_o_postgres.Model</code> with PostgreSQL. The resource derives the native form control, accepted form key, inline validation, draft recovery, and read-only detail from the declaration. Update job payloads and consumers explicitly when they need the new value.</p>
+      <p>Use <code>label</code> to set the visible label and <code>form_name</code> to set the submitted key. By default, labels capitalize the first character and replace underscores with spaces. Form keys replace underscores with hyphens. Keys must be unique lowercase slugs and cannot collide with action parameters. Managed and immutable columns cannot be editable.</p>
+      <p>Text is trimmed before saving and <code>i64</code> input is parsed on the server. <code>max_bytes</code> limits raw input to 240 bytes by default. Empty input produces an inline error unless the field is marked <code>optional</code>. Optional blank text saves an empty string. Optional blank integers keep the current value or the model default.</p>
+      <div class="api-table"><table>
+        <thead><tr><th scope="col">Operation</th><th scope="col">Behavior</th></tr></thead>
+        <tbody>
+          <tr><td><code>editable_fields(model)</code></td><td>Return the editable columns in declaration order.</td></tr>
+          <tr><td><code>editable_contract(model, fields)</code></td><td>Append editable form keys to the action’s derived <code>fields_json()</code> array. The request decoder sends their raw values as <code>draft: Vec&lt;type_o_model.DraftField&gt;</code>.</td></tr>
+          <tr><td><code>record_draft(model)</code></td><td>Return editable values as form strings for display.</td></tr>
+          <tr><td><code>draft_value(draft, name)</code></td><td>Return the original submitted string for a form key, or an empty string when absent.</td></tr>
+          <tr><td><code>edit_record(model, draft)</code></td><td>Return an updated typed record or a vector of <code>ModelIssue</code> values. The caller controls when to persist the record.</td></tr>
+        </tbody>
+      </table></div>
       <h3 id="model-validation">Model validation and atomic writes</h3>
       <div class="api-table"><table>
         <thead><tr><th scope="col">Operation</th><th scope="col">Behavior</th></tr></thead>
@@ -233,7 +247,7 @@ const root = "../"
 
     <section id="deployment">
       <h2>Service configuration</h2>
-      <p>In an optional <code>config/</code> Blood package, <code>app_config.configure()</code> returns <code>type_o_config.AppConfig</code>. Its fields are <code>origin</code>, <code>database</code> (<code>.None</code>, <code>.SQLite</code>, or <code>.PostgreSQL</code>), <code>port</code> (default 4321), and <code>authentication</code> (<code>.Public</code> or <code>.TrustedProxy</code>). Provide secrets as environment variables.</p>
+      <p>In an optional <code>config/</code> Blood package, <code>app_config.configure()</code> returns <code>type_o_config.AppConfig</code>. Its fields are <code>origin</code>, <code>database</code> (<code>.None</code>, <code>.SQLite</code>, or <code>.PostgreSQL</code>), <code>port</code> (default 4321), and <code>authentication</code> (<code>.Public</code> or <code>.TrustedProxy</code>). Set <code>emit_browser_loader: false</code> for an app that relies on native browser forms. The default is <code>true</code>. Provide secrets as environment variables.</p>
       <p>In <code>serve</code>, <code>GET /_type-o/ready</code> returns 200 for an available database or 503 when the database check fails. <code>HEAD</code> returns the same status without a body. <a href="../deploy/#release-check">Release check and readiness</a></p>
       <dl>
         <dt><code>site.url</code></dt><dd>Public HTTP or HTTPS origin used by <code>serve</code> to verify form origins.</dd>

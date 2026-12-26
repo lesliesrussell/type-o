@@ -107,14 +107,37 @@ def check_models(exe, directory, env, backend):
     up.write_text(up.read_text() + "CREATE TABLE resource_totals(writes INTEGER NOT NULL);\n"
                   "INSERT INTO resource_totals VALUES (0);\n")
     down.write_text("DROP TABLE resource_totals;\n" + down.read_text())
+    config = site / "config"
+    config.mkdir()
+    (config / "package.blood").write_text('Package { name: "models_config" }\n')
+    (config / "sdk.blood").write_text(run(exe, "config", "--sdk", env=env))
+    (config / "app.blood").write_text("""namespace app_config
+
+pub fn configure() -> type_o_config.AppConfig {
+    type_o_config.AppConfig {
+        origin: "http://127.0.0.1",
+        database: .BACKEND,
+        authentication: .TrustedProxy,
+        emit_browser_loader: false,
+    }
+}
+""".replace("BACKEND", "PostgreSQL" if postgres else "SQLite"))
     declaration = action / "action_contract.blood"
     public_contract = declaration.read_text()
     declaration.write_text(public_contract.replace("authenticated: false", "authenticated: true"))
-    assert "1 request test(s) passed" in run(exe, "test", site, env=env)
+    assert "1 request test(s) passed" in run(exe, "test", site, env=env, timeout=180)
     assert not (site / "dist").exists() and not (site / ".type-o-data").exists()
     if postgres:
         assert run("psql", "-qAtc", "SELECT to_regclass('type_o_entries') IS NULL", env=env).strip() == "t"
     declaration.write_text(public_contract)
+
+    # Add a field to an ordinary resource through its model and schema only.
+    source = main.read_text()
+    anchor = ' points: i64 = 0,'
+    assert source.count(anchor) == 1
+    main.write_text(source.replace(anchor, anchor +
+        f'\n    @type_o_{backend}.Model(editable, label: "SKU", max_bytes: 12) sku: str = "",'))
+    up.write_text(up.read_text() + "ALTER TABLE type_o_entries ADD COLUMN sku TEXT NOT NULL DEFAULT '';\n")
 
     run(exe, "migrate", site, env=env)
     seed = """
@@ -138,7 +161,8 @@ def check_models(exe, directory, env, backend):
         with sqlite3.connect(site / ".type-o-data/app.sqlite3") as db:
             db.executescript(seed)
 
-    run(exe, "build", site, env=env)
+    run(exe, "build", site, env=env, timeout=180)
+    assert not list((site / "dist").rglob("*.js"))
     port = AUTH["port"]()
 
     def get(path):
@@ -164,28 +188,35 @@ def check_models(exe, directory, env, backend):
         second = get("/entries/?before=2")
         assert second.count(">Visible ") == 1 and ">Visible 1<" in second
         assert "Newest records" in second and "Older records" not in second
-        status, path, _ = post(field1="Created", field2="4")
+        assert '<label for="sku">SKU</label>' in first
+        status, _, body = post(field1="Draft", field2="4", sku="&" * 13)
+        assert status == 422 and 'aria-describedby="sku-error"' in body
+        assert 'value="' + '&amp;' * 13 + '"' in body
+        status, path, _ = post(field1="Created", field2="4", sku=" ITEM-1 ")
         assert (status, path) == (303, "/entries/53/")
+        assert 'name="sku" value="ITEM-1"' in get(path)
+        assert sql("SELECT sku FROM type_o_entries WHERE id = 53") == "ITEM-1"
         state = "SELECT title, points, revision FROM type_o_entries WHERE id = 53"
         audits = "SELECT revision, event FROM typeo_audit_entries WHERE record_id = 53 ORDER BY revision"
         totals = "SELECT writes FROM resource_totals"
         assert sql(state) == "Created|4|1" and sql(audits) == "1|created" and sql(totals) == "1"
 
-        status, _, body = post(record=53, revision=1, field1="   ", field2="12")
+        status, _, body = post(record=53, revision=1, field1="   ", field2="12", sku="ITEM-1")
         assert status == 422 and "Enter a value." in body and 'value="   "' in body and 'value="12"' in body
         assert 'aria-describedby="field1-error"' in body
         assert sql(state) == "Created|4|1" and sql(audits) == "1|created" and sql(totals) == "1"
-        status, _, body = post(record=53, revision=1, field1="Draft", field2="bad")
+        status, _, body = post(record=53, revision=1, field1="Draft", field2="bad", sku="ITEM-1")
         assert status == 422 and "Enter an integer." in body and 'value="Draft"' in body
 
         # Occupy the next audit key so its insert fails after both earlier writes.
         sql("INSERT INTO typeo_audit_entries VALUES (53, 2, '', 'block')")
-        assert post(record=53, revision=1, field1="Rollback", field2="5")[0] == 500
+        assert post(record=53, revision=1, field1="Rollback", field2="5", sku="ITEM-1")[0] == 500
         assert sql(state) == "Created|4|1" and sql(audits) == "1|created\n2|block" and sql(totals) == "1"
         sql("DELETE FROM typeo_audit_entries WHERE record_id = 53 AND revision = 2")
 
-        assert post(record=53, revision=1, field1="Edited", field2="5")[0] == 303
-        assert post(record=53, revision=1, field1="Stale", field2="6")[0] == 409
+        assert post(record=53, revision=1, field1="Edited", field2="5", sku="ITEM-1")[0] == 303
+        status, _, body = post(record=53, revision=1, field1="Stale", field2="6", sku="ITEM-2")
+        assert status == 409 and 'value="ITEM-2"' in body and 'value="Stale"' in body
         assert sql(state) == "Edited|5|2" and sql(audits) == "1|created\n2|edited" and sql(totals) == "2"
 
     assert "Rolled back" in run(exe, "rollback", site, env=env)

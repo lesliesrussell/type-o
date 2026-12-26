@@ -6,6 +6,7 @@ struct ActionField {
     type: str = "text",
     required: bool = false,
     query: bool = false,
+    draft: bool = false,
     path: bool = false,
     max_bytes: u64 = 8192,
 }
@@ -267,13 +268,18 @@ fn decode_action_spec(text: str, path: str) -> ActionSpec fails { BuildError } {
             }
         }
     }
+    let has_draft = false
+    for field in spec.fields {
+        if field.draft { has_draft = true }
+    }
     let seen: Vec<str> = []
     for field in spec.fields {
         if !is_slug(field.name) || field.name == "actor" || (spec.attachments && field.name == "upload") || (spec.fragments && field.name == "live") ||
             (spec.live_queries && field.name == "read") ||
             (spec.trace && field.name == "request_id") || (!spec.route_links.is_empty() && field.name == "routes") || seen.contains(field.name) ||
             (field.type != "text" && field.type != "u64") || field.max_bytes > 8192 ||
-            (field.path && (field.query || field.required)) {
+            (field.path && (field.query || field.required)) || (has_draft && field.name == "draft") ||
+            (field.draft && (field.path || field.query || field.required || field.type != "text")) {
             fail BuildError { path: path.clone(), message: "Invalid or repeated field: ${field.name}" }
         }
         seen.push(field.name.clone())
@@ -309,6 +315,7 @@ fn encoded_field(field: ActionField, value: str) -> str fails { FormIssue } {
 fn typed_form(input: str, spec: ActionSpec, query: bool, captures: Vec<PathValue> = []) -> str fails { FormIssue, std.Malformed } {
     let seen: Vec<str> = []
     let json = "{"
+    let draft = "["
     for capture in captures {
         let .Some(field) = form_field(spec, capture.name) else {
             fail FormIssue { field: capture.name.clone(), message: "Unknown route parameter." }
@@ -332,15 +339,25 @@ fn typed_form(input: str, spec: ActionSpec, query: bool, captures: Vec<PathValue
         }
         let value = ""
         if split < pair.len() { std.enc.push_percent_decode_form(mut value, pair[split + 1..pair.len()])? }
-        let encoded = encoded_field(field, value)?
-        if !seen.is_empty() { json.push(",") }
-        json.push("${std.json.encode(name.clone())}:$encoded")
+        let key = std.json.encode(name.clone())
+        if field.draft {
+            if draft.len() > 1 { draft.push(",") }
+            draft.push("{\"name\":$key,\"value\":${std.json.encode(value)}}")
+        } else {
+            let encoded = encoded_field(field, value)?
+            if json.len() > 1 { json.push(",") }
+            json.push("$key:$encoded")
+        }
         seen.push(name)
     }
     for field in spec.fields {
         if !query && field.required && !seen.contains(field.name) {
             fail FormIssue { field: field.name.clone(), message: "This field is required." }
         }
+    }
+    if draft.len() > 1 {
+        if json.len() > 1 { json.push(",") }
+        json.push("\"draft\":$draft]")
     }
     json.push("}")
     json
@@ -369,6 +386,21 @@ test "typed action declarations decode text, integers and query fields" {
     assert failed
     assert live_markup("<body><!-- type-o:live --><!-- type-o:live --></body>", "../") ==
         "<body><script type=\"module\" src=\"../_islands/loader.js\"></script></body>"
+}
+
+test "editable form fields preserve raw drafts beside typed inputs" {
+    let spec = ActionSpec { fields: [
+        ActionField { name: "category", draft: true, max_bytes: 2 },
+        ActionField { name: "record", type: "u64" },
+    ] }
+    assert typed_form("category=+R%26D+&record=7", spec, false)? ==
+        "{\"record\":7,\"draft\":[{\"name\":\"category\",\"value\":\" R&D \"}]}"
+    assert typed_form("record=7", spec, false)? == "{\"record\":7}"
+    let rejected = try { let _ = typed_form("category=AB", spec, true)?; false } catch {
+        FormIssue { .. } => true,
+        _ => ?
+    }
+    assert rejected
 }
 
 test "typed route captures cannot be supplied by a form or query" {

@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Project Inbox</title>
+<link rel="stylesheet" href="./inbox.css">
+<header class="site-header"><a class="site-brand" href="./">Project Inbox</a></header>
+<main>
+  <h1>Project Inbox</h1>
+  <p class="intro">Capture work as it arrives. Open an item to see its details and attachments.</p>
+  <p><a class="primary" href="./projects/1/inbox/">Open the project inbox</a></p>
+</main>
+</html>

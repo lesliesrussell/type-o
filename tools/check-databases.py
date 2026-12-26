@@ -24,8 +24,8 @@ AUTH = runpy.run_path(str(ROOT / "tools/check-auth.py"))
 ORIGIN = "https://tracker.example.test"
 
 
-def run(*args, env=None, cwd=None, succeeds=True):
-    result = subprocess.run(args, env=env, cwd=cwd, text=True, capture_output=True, timeout=45)
+def run(*args, env=None, cwd=None, succeeds=True, timeout=45):
+    result = subprocess.run(args, env=env, cwd=cwd, text=True, capture_output=True, timeout=timeout)
     if (result.returncode == 0) != succeeds:
         raise RuntimeError(f"{args[0]} returned {result.returncode}: {result.stdout} {result.stderr}")
     return result.stdout

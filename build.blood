@@ -38,13 +38,13 @@ fn write_output(source: str, destination: str, html: str) needs { std.sys.Fs } f
     std.sys.write_text(destination, html)?
 }
 
-fn build_pages(pages: str, relative: str, output: str, layout: str) -> u64 needs { std.sys.Fs } fails { BuildError, std.sys.IoError, std.Malformed } {
+fn build_pages(pages: str, relative: str, output: str, layout: str, emit_browser_loader: bool) -> u64 needs { std.sys.Fs } fails { BuildError, std.sys.IoError, std.Malformed } {
     let count: u64 = 0
     let directory = std.path.join(pages, relative)
     for entry in std.sys.Fs.list(directory)? {
         let child = std.path.join(relative, entry.name)
         if entry.kind is .Dir {
-            count = count + build_pages(pages, child, output, layout)?
+            count = count + build_pages(pages, child, output, layout, emit_browser_loader)?
         } else if entry.kind is .File && (entry.name.ends_with(TEMPLATE_SUFFIX) || entry.name.ends_with(MARKDOWN_SUFFIX)) {
             if (entry.name == TEMPLATE_SUFFIX || entry.name == MARKDOWN_SUFFIX) || entry.name.contains("[") || entry.name.contains("]") {
                 fail BuildError { path: std.path.join(pages, child), message: "Expected a named static route" }
@@ -60,7 +60,7 @@ fn build_pages(pages: str, relative: str, output: str, layout: str) -> u64 needs
                 for index in 0..route.len() {
                     if route.byte(index) == 47u8 { prefix.push("../") }
                 }
-                write_output(source, destination, live_markup(html, prefix))?
+                write_output(source, destination, if emit_browser_loader { live_markup(html, prefix) } else { html.clone() })?
             }
             count = count + 1
         }
@@ -102,6 +102,7 @@ fn build(site: str) -> u64 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } 
     }
 
     let config = compile_app_config(site, stage)?
+    let emit_browser_loader = if config is .Some(app) { app.emit_browser_loader } else { true }
     let output = std.path.join(stage, "output")
     std.sys.Fs.make_dir_all(output)?
     std.sys.write_text(std.path.join(output, MARKER), MARKER_CONTENT)?
@@ -112,7 +113,7 @@ fn build(site: str) -> u64 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } 
     let assets = build_assets(site, output)?
     let pages = std.path.join(site, "src/pages")
     let layout = std.path.join(site, "src/layouts/Content.typo")
-    let count = if std.sys.Fs.exists(pages)? { build_pages(pages, "", output, layout)? } else { 0 }
+    let count = if std.sys.Fs.exists(pages)? { build_pages(pages, "", output, layout, emit_browser_loader)? } else { 0 }
     count = count + build_collections(site, output, layout, config)?
     if count == 0 {
         fail BuildError { path: pages.clone(), message: "No pages or collection entries found" }
@@ -128,7 +129,7 @@ fn build(site: str) -> u64 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } 
         }
         write_output(site, std.path.join(output, APP_CONFIG_FILE), std.json.encode(app))?
     }
-    if has_islands || has_actions {
+    if emit_browser_loader && (has_islands || has_actions) {
         write_output(site, std.path.join(output, "_islands/loader.js"), ISLAND_LOADER)?
     }
 
