@@ -16,7 +16,7 @@ const root = "../"
     <dt>Fieldnote</dt><dd>A light editorial starter for a portfolio or a small site.</dd>
     <dt>Waypoint</dt><dd>A dark journal starter with Markdown entries, a custom collection index, and topic pages.</dd>
     <dt>Notebook (<code>app</code>)</dt><dd>A SQLite-backed notebook with typed Blood actions and search.</dd>
-    <dt>Team tracker (<code>tracker</code>)</dt><dd>A SQLite issue tracker with project roles, issue history, and live lists. <a href="../deploy/#team-tracker">Set up the team tracker</a>.</dd>
+    <dt>Team tracker (<code>tracker</code> or <code>tracker-postgres</code>)</dt><dd>A SQLite or PostgreSQL issue tracker with project roles, issue history, and live lists. <a href="../deploy/#team-tracker">Set up the team tracker</a>.</dd>
   </dl>
   <h2>Build and check</h2>
   <pre><code>./type-o build my-site

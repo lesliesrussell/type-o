@@ -132,6 +132,8 @@ class Deployment:
             candidate = Path(directory) / "app"
             candidate.mkdir(mode=0o750)
             if args.command == "deploy":
+                if (args.source / "migrations/postgres").exists():
+                    raise ValueError("PostgreSQL releases require a separate database migration and backup workflow")
                 for name in ("src", "migrations", "public", "site.url", "assets.json"):
                     source = args.source / name
                     if source.is_dir():

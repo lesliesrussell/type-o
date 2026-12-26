@@ -1,0 +1,64 @@
+namespace type_o
+
+fn postgres_literal(value: str) -> str {
+    let hex = hex_text(value)
+    "convert_from(decode('$hex', 'hex'), 'UTF8')"
+}
+
+fn migrate_postgres(source: str) -> u64 needs { std.sys.Fs, std.sys.Process } fails { BuildError, std.sys.IoError, std.Malformed } {
+    let files: Vec<str> = []
+    for entry in std.sys.Fs.list(source)? {
+        if entry.kind is .File && entry.name.ends_with(".sql") { files.push(entry.name.clone()) }
+    }
+    files.sort()
+    let sql = r#"BEGIN;
+DO $type_o$
+DECLARE
+    migration_name TEXT;
+    migration_source TEXT;
+    previous_source TEXT;
+    applied BIGINT := 0;
+BEGIN
+    PERFORM pg_advisory_xact_lock(1954116719, 1);
+    CREATE TABLE IF NOT EXISTS type_o_migrations (name TEXT PRIMARY KEY, source TEXT NOT NULL);
+"#
+    for file in files {
+        let name = postgres_literal(file)
+        let body = postgres_literal(std.sys.Fs.read_text(std.path.join(source, file))?)
+        sql.push("    migration_name := $name;\n    migration_source := $body;\n")
+        sql.push(r#"    SELECT source INTO previous_source FROM type_o_migrations WHERE name = migration_name;
+    IF FOUND THEN
+        IF previous_source IS DISTINCT FROM migration_source THEN
+            RAISE EXCEPTION 'Applied migration % is immutable', migration_name;
+        END IF;
+    ELSE
+        EXECUTE migration_source;
+        INSERT INTO type_o_migrations VALUES (migration_name, migration_source);
+        applied := applied + 1;
+    END IF;
+"#)
+    }
+    sql.push(r#"    PERFORM set_config('type_o.applied', applied::text, true);
+END
+$type_o$;
+SELECT current_setting('type_o.applied');
+COMMIT;
+"#)
+    let command = std.sys.command("psql")
+    command.args = ["--no-psqlrc", "--no-password", "--quiet", "--tuples-only", "--no-align", "--set", "ON_ERROR_STOP=1"]
+    command.timeout_ns = 30000000000
+    let child = std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true })?
+    try { child.write_all(std.bytes.of_str(sql).view_of())? } catch {
+        error => {
+            std.sys.IoChild.abort(move child)
+            fail error
+        }
+    }
+    let output = std.sys.IoChild.close(move child)?
+    if output.status is .Code(0) {
+        return try { std.num.parse_u64(output.stdout.trim())? } catch {
+            _ => fail BuildError { path: source.clone(), message: "PostgreSQL did not return a migration count" }
+        }
+    }
+    fail BuildError { path: source.clone(), message: output.stderr.trim() }
+}

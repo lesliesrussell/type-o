@@ -4,8 +4,8 @@ fn new_site(path: str, starter: str = "fieldnote") needs { std.sys.Fs } fails { 
     if path.is_empty() || path.starts_with("-") {
         fail BuildError { path: path.clone(), message: "Provide a directory for the new site" }
     }
-    if starter != "fieldnote" && starter != "waypoint" && starter != "app" && starter != "tracker" {
-        fail BuildError { path: path.clone(), message: "Choose fieldnote, waypoint, app, or tracker" }
+    if starter != "fieldnote" && starter != "waypoint" && starter != "app" && starter != "tracker" && starter != "tracker-postgres" {
+        fail BuildError { path: path.clone(), message: "Choose fieldnote, waypoint, app, tracker, or tracker-postgres" }
     }
     // Create exclusively so scaffolding cannot overwrite an existing project.
     std.sys.Fs.create_dir_mode(path, 493u32)?
@@ -16,8 +16,8 @@ fn new_site(path: str, starter: str = "fieldnote") needs { std.sys.Fs } fails { 
     std.sys.Fs.make_dir_all(std.path.join(path, "public"))?
     if starter == "waypoint" {
         journal_site(path)?
-    } else if starter == "tracker" {
-        tracker_site(path)?
+    } else if starter == "tracker" || starter == "tracker-postgres" {
+        tracker_site(path, starter == "tracker-postgres")?
     } else if starter == "app" {
         app_site(path)?
     } else {

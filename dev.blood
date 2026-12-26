@@ -3,6 +3,7 @@ namespace type_o
 struct DevState {
     site: str,
     snapshot: Option<Vec<str>>,
+    postgres_configured: bool = false,
 }
 
 fn source_snapshot(site: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -39,7 +40,7 @@ fn refresh(mut dev: DevState) -> bool needs { std.sys.Fs, std.sys.Process, std.s
         if snapshot == previous { return false }
         // Keep the attempted revision so a bad edit is reported once.
         dev.snapshot = .Some(move snapshot)
-        let _ = migrate(dev.site)?
+        let _ = migrate(dev.site, dev.postgres_configured)?
         let count = build(dev.site)?
         std.sys.Stdio.write_out("Rebuilt $count page(s)\n")?
         return true

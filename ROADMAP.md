@@ -71,6 +71,9 @@ Production workflow milestones verified. Continue with Blood-authored browser fe
 - [x] Build the SQLite team issue tracker using the public type-o APIs.
 - [x] Add a Blood SQLite model derive for typed inserts, lookups, and updates.
   The tracker uses it for issues and keeps project scopes and revision checks.
+- [x] Share model metadata across SQLite and PostgreSQL and scaffold a
+  PostgreSQL tracker with its own migrations.
+- [x] Run DuckDB activity reports from either tracker database.
 - [x] Integrate gateway identities, project roles, search, issue activity, and
   live project lists.
 - [x] Verify per-account access and conflicting edits in separate Chromium

@@ -1,0 +1,44 @@
+namespace type_o
+
+const TRACKER_REPORT_SOURCE: str = r#"SELECT SUBSTR(a.timestamp, 1, 10) AS day, i.project_id, a.event
+FROM activity a JOIN issues i ON i.id = a.issue_id;"#
+
+fn tracker_report(site: str, postgres_configured: bool) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { BuildError, std.sys.IoError } {
+    let postgres = std.path.join(site, "migrations/postgres")
+    let source = if std.sys.Fs.exists(postgres)? {
+        if !postgres_configured {
+            fail BuildError { path: postgres.clone(), message: "Set PGDATABASE to the tracker database" }
+        }
+        let command = std.sys.command("psql")
+        command.args = ["--no-psqlrc", "--no-password", "--quiet", "--csv", "--set", "ON_ERROR_STOP=1",
+            "--command", "BEGIN READ ONLY; $TRACKER_REPORT_SOURCE COMMIT;"]
+        report_output(command, postgres)?
+    } else {
+        let path = std.path.join(std.path.join(site, DATA_DIR), DATABASE)
+        let command = std.sys.command("sqlite3")
+        command.args = ["-batch", "-bail", "-readonly", "-csv", "-header", std.sys.Fs.resolve(path)?, TRACKER_REPORT_SOURCE]
+        let exported = report_output(command, path)?
+        // SQLite's CLI omits CSV headers for a result with no rows.
+        if exported.is_empty() { "day,project_id,event\n" } else { exported.clone() }
+    }
+    let directory = std.test.TempDir.with_prefix("type-o-report-")?
+    defer directory.close_quiet()
+    std.sys.write_text(directory.join("events.csv")?, source)?
+    std.sys.write_text(directory.join("duckdb.init")?, "")?
+    let command = std.sys.command("duckdb")
+    command.cwd = directory.path()
+    command.args = ["-batch", "-bail", "-csv", "-header", "-init", "duckdb.init", "-c", r#"SELECT day, project_id,
+    COUNT(*) FILTER (WHERE event = 'created') AS created,
+    COUNT(*) FILTER (WHERE event = 'edited') AS edited
+FROM read_csv('events.csv', header = true, columns = {'day': 'DATE', 'project_id': 'BIGINT', 'event': 'VARCHAR'})
+GROUP BY day, project_id ORDER BY day, project_id;"#]
+    report_output(command, site)?
+}
+
+fn report_output(command: std.sys.Command, source: str) -> str needs { std.sys.Process } fails { BuildError, std.sys.IoError } {
+    let result = try { std.sys.Process.run(command)? } catch {
+        std.sys.Nonzero { output } => fail BuildError { path: source.clone(), message: output.stderr.trim() },
+        _ => ?
+    }
+    result.stdout.clone()
+}

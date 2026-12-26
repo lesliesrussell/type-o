@@ -5,9 +5,9 @@ const DATABASE: str = "app.sqlite3"
 
 // Hex literals let the SQLite CLI receive UTF-8 data without putting user text
 // into SQL syntax or shell arguments.
-fn sql_text(value: str) -> str {
+fn hex_text(value: str) -> str {
     let hex = "0123456789abcdef"
-    let result = "CAST(X'"
+    let result = ""
     for index in 0..value.len() {
         let byte = value.byte(index)
         let high = (byte / 16u8).to_u64()
@@ -15,8 +15,12 @@ fn sql_text(value: str) -> str {
         result.push(hex[high..high + 1])
         result.push(hex[low..low + 1])
     }
-    result.push("' AS TEXT)")
     result
+}
+
+fn sql_text(value: str) -> str {
+    let hex = hex_text(value)
+    "CAST(X'$hex' AS TEXT)"
 }
 
 fn sqlite(database: str, sql: str) -> str needs { std.sys.Process } fails { BuildError, std.sys.IoError } {
@@ -29,9 +33,16 @@ fn sqlite(database: str, sql: str) -> str needs { std.sys.Process } fails { Buil
     result.stdout.trim()
 }
 
-fn migrate(site: str) -> u64 needs { std.sys.Fs, std.sys.Process } fails { BuildError, std.sys.IoError, std.Malformed } {
+fn migrate(site: str, postgres_configured: bool) -> u64 needs { std.sys.Fs, std.sys.Process } fails { BuildError, std.sys.IoError, std.Malformed } {
     let source = std.path.join(site, "migrations")
     if !std.sys.Fs.exists(source)? { return 0 }
+    let postgres = std.path.join(source, "postgres")
+    if std.sys.Fs.exists(postgres)? {
+        if !postgres_configured {
+            fail BuildError { path: postgres, message: "Set PGDATABASE to the target PostgreSQL database" }
+        }
+        return migrate_postgres(postgres)?
+    }
     let files: Vec<str> = []
     for entry in std.sys.Fs.list(source)? {
         if entry.kind is .File && entry.name.ends_with(".sql") { files.push(entry.name.clone()) }

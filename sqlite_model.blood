@@ -1,55 +1,17 @@
 namespace type_o
 
-const SQLITE_MODEL_SOURCE: str = r##"namespace type_o_sqlite
+const MODEL_OPERATIONS_SOURCE: str = r##"namespace type_o_sqlite
 
-pub struct ModelOptions {
-    immutable: bool = false,
-}
-
-@deriver(derive_model, attrs: ModelOptions)
+@deriver(derive_model, attrs: type_o_model.ModelOptions)
 pub trait Model {
     fn model_columns(model: Self) -> str from {};
 }
 
-@derive(std.Json)
-struct ModelColumn {
-    name: str,
-    kind: str,
-    immutable: bool,
+pub fn derive_model(schema: std.meta.Schema) -> std.meta.DerivePlan {
+    type_o_model.derive_model(schema)
 }
 
-pub fn derive_model(schema: std.meta.Schema) -> std.meta.DerivePlan {
-    try {
-        let columns: Vec<ModelColumn> = []
-        let key = false
-        for field in schema.fields() {
-            let kind = match std.meta.ty_node(schema, field.ty) {
-                .Scalar { kind: .I64 } => "integer",
-                .Str => "text",
-                _ => fail std.meta.Refused { field: field.name.clone(), reason: "SQLite model fields support i64 and str" },
-            }
-            if field.name == "id" {
-                if kind != "integer" {
-                    fail std.meta.Refused { field: "id", reason: "SQLite models require id: i64" }
-                }
-                key = true
-            }
-            columns.push(ModelColumn {
-                name: field.name.clone(),
-                kind,
-                immutable: std.meta.attr_bool(field.attrs, "immutable")?,
-            })
-        }
-        if !key || columns.len() < 2 {
-            fail std.meta.Refused { field: "id", reason: "Declare id: i64 and at least one other model field" }
-        }
-        let builder = std.meta.builder(schema)
-        let body = std.meta.str_lit(mut builder, std.json.encode(columns))
-        std.meta.emit_one(builder, "model_columns", .Default, body)
-    } catch {
-        std.meta.Refused { field, reason } => .Refuse { field, reason }
-    }
-}
+const POSTGRES_MODEL: bool = false
 
 pub struct ModelFilter {
     column: str,
@@ -65,16 +27,21 @@ fn identifier(name: str) -> str fails { Error } {
             fail Error { operation: "invalid model identifier", code: MISMATCH }
         }
     }
-    "[$name]"
+    if POSTGRES_MODEL { "\"$name\"" } else { "[$name]" }
 }
 
-fn columns_for<T: Model>(model: T) -> Vec<ModelColumn> fails { Error } {
-    try { std.json.decode<Vec<ModelColumn>>(model.model_columns())? } catch {
+fn placeholder(index: u64) -> str {
+    let prefix = "$$"
+    "$prefix$index"
+}
+
+fn columns_for<T: Model>(model: T) -> Vec<type_o_model.ModelColumn> fails { Error } {
+    try { std.json.decode<Vec<type_o_model.ModelColumn>>(model.model_columns())? } catch {
         std.json.Bad { .. } => fail Error { operation: "decode model declaration", code: MISMATCH }
     }
 }
 
-fn selection(columns: Vec<ModelColumn>) -> str fails { Error } {
+fn selection(columns: Vec<type_o_model.ModelColumn>) -> str fails { Error } {
     let names = ""
     for column in columns {
         if !names.is_empty() { names.push(", ") }
@@ -83,8 +50,10 @@ fn selection(columns: Vec<ModelColumn>) -> str fails { Error } {
     names
 }
 
-fn conditions(columns: Vec<ModelColumn>, filters: Vec<ModelFilter>, mut values: Vec<Value>) -> str fails { Error } {
-    let sql = " WHERE [id] = ?"
+fn conditions(columns: Vec<type_o_model.ModelColumn>, filters: Vec<ModelFilter>, mut values: Vec<Value>) -> str fails { Error } {
+    let key = identifier("id")?
+    let parameter = placeholder(values.len())
+    let sql = " WHERE $key = $parameter"
     for filter in filters {
         let found = false
         for column in columns {
@@ -92,13 +61,14 @@ fn conditions(columns: Vec<ModelColumn>, filters: Vec<ModelFilter>, mut values: 
         }
         if !found { fail Error { operation: "unknown model filter column", code: MISMATCH } }
         let name = identifier(filter.column)?
-        sql.push(" AND $name = ?")
         values.push(filter.value.clone())
+        let parameter = placeholder(values.len())
+        sql.push(" AND $name = $parameter")
     }
     sql
 }
 
-fn model_value(cursor: std.json.Cursor, column: ModelColumn) -> Value fails { Error } {
+fn model_value(cursor: std.json.Cursor, column: type_o_model.ModelColumn) -> Value fails { Error } {
     try {
         let value = cursor.field(column.name)?
         if column.kind == "integer" {
@@ -111,7 +81,7 @@ fn model_value(cursor: std.json.Cursor, column: ModelColumn) -> Value fails { Er
     }
 }
 
-fn read_model<T: std.Json>(row: Row, columns: Vec<ModelColumn>) -> T fails { Error } {
+fn read_model<T: std.Json>(row: Row, columns: Vec<type_o_model.ModelColumn>) -> T fails { Error } {
     let object = "{"
     for index in 0..columns.len() {
         let column = columns[index]
@@ -154,8 +124,8 @@ pub fn insert_model<T: Model + std.Json>(database: Connection, table: str, model
         if column.name == "id" { continue }
         if !names.is_empty() { names.push(", "); slots.push(", ") }
         names.push(identifier(column.name)?)
-        slots.push("?")
         values.push(model_value(cursor, column)?)
+        slots.push(placeholder(values.len()))
     }
     let rows = query(database, "INSERT INTO $table_name ($names) VALUES ($slots) RETURNING $fields", values)?
     if rows.len() != 1 { fail Error { operation: "insert model did not return one row", code: MISMATCH } }
@@ -177,8 +147,9 @@ pub fn update_model<T: Model + std.Json>(database: Connection, table: str, model
         } else if !column.immutable {
             if !assignments.is_empty() { assignments.push(", ") }
             let name = identifier(column.name)?
-            assignments.push("$name = ?")
             values.push(model_value(cursor, column)?)
+            let parameter = placeholder(values.len())
+            assignments.push("$name = $parameter")
         }
     }
     if assignments.is_empty() { fail Error { operation: "model has no updatable columns", code: MISMATCH } }
@@ -188,6 +159,10 @@ pub fn update_model<T: Model + std.Json>(database: Connection, table: str, model
     if rows.is_empty() { return .None }
     .Some(read_model<T>(rows[0], columns)?)
 }
+
+"##
+
+const SQLITE_MODEL_TEST: str = r##"namespace type_o_sqlite
 
 @derive(std.Json, Model)
 struct ModelFixture {
@@ -217,4 +192,52 @@ test "models bind values and update only within their filters" {
         assert find_model(db, "records", ModelFixture {}, created.id + 1)?.is_none()
     }
 }
+"##
+
+const MODEL_METADATA_SOURCE: str = r##"namespace type_o_model
+
+pub struct ModelOptions {
+    immutable: bool = false,
+}
+
+@derive(std.Json)
+pub struct ModelColumn {
+    name: str,
+    kind: str,
+    immutable: bool,
+}
+
+pub fn derive_model(schema: std.meta.Schema) -> std.meta.DerivePlan {
+    try {
+        let columns: Vec<ModelColumn> = []
+        let key = false
+        for field in schema.fields() {
+            let kind = match std.meta.ty_node(schema, field.ty) {
+                .Scalar { kind: .I64 } => "integer",
+                .Str => "text",
+                _ => fail std.meta.Refused { field: field.name.clone(), reason: "Model fields support i64 and str" },
+            }
+            if field.name == "id" {
+                if kind != "integer" {
+                    fail std.meta.Refused { field: "id", reason: "Models require id: i64" }
+                }
+                key = true
+            }
+            columns.push(ModelColumn {
+                name: field.name.clone(),
+                kind,
+                immutable: std.meta.attr_bool(field.attrs, "immutable")?,
+            })
+        }
+        if !key || columns.len() < 2 {
+            fail std.meta.Refused { field: "id", reason: "Declare id: i64 and at least one other model field" }
+        }
+        let builder = std.meta.builder(schema)
+        let body = std.meta.str_lit(mut builder, std.json.encode(columns))
+        std.meta.emit_one(builder, "model_columns", .Default, body)
+    } catch {
+        std.meta.Refused { field, reason } => .Refuse { field, reason }
+    }
+}
+
 "##

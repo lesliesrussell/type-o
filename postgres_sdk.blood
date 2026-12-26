@@ -1,0 +1,303 @@
+namespace type_o
+
+const POSTGRES_PACKAGE: str = r#"Package {
+    name: "tracker"
+    entry: "tracker.main"
+    caps: [.Stdio]
+    ffi: Ffi {
+        symbols: ["type_o_pg_*"]
+        common: Link { c_sources: ["postgres_bridge.c"] }
+    }
+}
+"#
+
+const POSTGRES_SOURCE: str = r##"namespace type_o_postgres
+
+pub extern service Native {
+    fn open(@ptr mut out: [u64]) -> i32 = "type_o_pg_open";
+    fn close(db: u64) = "type_o_pg_close";
+    fn arguments(count: u64) -> u64 = "type_o_pg_arguments";
+    fn free_arguments(args: u64, count: u64) = "type_o_pg_free_arguments";
+    fn bind(args: u64, index: u64, @ptr bytes: [u8], size: u64) -> i32 = "type_o_pg_bind";
+    fn run(db: u64, sql: std.ffi.CStr, args: u64, count: u64, @ptr mut result: [u64]) -> i32 = "type_o_pg_run";
+    fn clear(result: u64) = "type_o_pg_clear";
+    fn rows(result: u64) -> u64 = "type_o_pg_rows";
+    fn columns(result: u64) -> u64 = "type_o_pg_columns";
+    fn kind(result: u64, row: u64, column: u64) -> i32 = "type_o_pg_kind";
+    fn size(result: u64, row: u64, column: u64) -> u64 = "type_o_pg_size";
+    fn copy(result: u64, row: u64, column: u64, @ptr mut out: [u8]) = "type_o_pg_copy";
+}
+
+pub linear struct Connection { priv handle: u64 }
+pub struct Error { operation: str, code: i32 }
+pub enum Value {
+    Null,
+    Integer { value: i64 },
+    Text { value: str },
+}
+
+pub struct Row { values: Vec<Value> }
+const MISMATCH: i32 = 20
+
+fn checked(code: i32, operation: str) fails { Error } {
+    if code != 0 { fail Error { operation: operation.clone(), code } }
+}
+
+pub fn open() -> Connection needs { Native } fails { Error } {
+    let out = [0u64]
+    checked(Native.open(mut out), "open PostgreSQL connection")?
+    Connection { handle: out[0] }
+}
+
+pub fn close(move db: Connection) needs { Native } {
+    let Connection { handle } = move db
+    Native.close(handle)
+}
+
+fn result(db: Connection, sql: str, values: Vec<Value>) -> u64 needs { Native } fails { Error } {
+    let args = Native.arguments(values.len())
+    if args == 0 { fail Error { operation: "allocate PostgreSQL parameters", code: 7 } }
+    defer Native.free_arguments(args, values.len())
+    for index in 0..values.len() {
+        let value = match values[index] {
+            .Null => continue,
+            .Text { value } => value.clone(),
+            .Integer { value } => "$value",
+        }
+        checked(Native.bind(args, index, value, value.len()), "bind PostgreSQL parameter")?
+    }
+    let out = [0u64]
+    provide { Arena } {
+        let command = try { std.ffi.CStr.from_str(sql)? } catch {
+            std.Malformed { .. } => fail Error { operation: "PostgreSQL statement contains NUL", code: MISMATCH }
+        }
+        checked(Native.run(db.handle, command, args, values.len(), mut out), "execute PostgreSQL statement")?
+    }
+    out[0]
+}
+
+pub fn execute(db: Connection, sql: str, values: Vec<Value> = []) needs { Native } fails { Error } {
+    let result = result(db, sql, values)?
+    defer Native.clear(result)
+    if Native.columns(result) != 0 {
+        fail Error { operation: "execute expected a statement without result columns", code: MISMATCH }
+    }
+}
+
+fn column_value(result: u64, row: u64, column: u64) -> Value needs { Native } fails { Error } {
+    let kind = Native.kind(result, row, column)
+    if kind == 0 { return .Null }
+    let size = Native.size(result, row, column)
+    let bytes = std.bytes.Bytes.new()
+    bytes.resize(size, 0u8)
+    let buffer = bytes.slice_mut(0, size)
+    Native.copy(result, row, column, mut buffer)
+    let value = try { bytes.into_str()? } catch {
+        std.Malformed { .. } => fail Error { operation: "decode PostgreSQL result text", code: MISMATCH }
+    }
+    if kind == 1 {
+        let number = (try { std.num.parse_i64(value)? } catch {
+            _ => fail Error { operation: "decode PostgreSQL integer", code: MISMATCH }
+        })
+        return .Integer { value: number }
+    }
+    if kind == 2 { return .Text { value } }
+    fail Error { operation: "unsupported PostgreSQL result type", code: MISMATCH }
+}
+
+pub fn query(db: Connection, sql: str, values: Vec<Value> = []) -> Vec<Row> needs { Native } fails { Error } {
+    let result = result(db, sql, values)?
+    defer Native.clear(result)
+    let count = Native.columns(result)
+    if count == 0 { fail Error { operation: "query expected result columns", code: MISMATCH } }
+    let rows: Vec<Row> = []
+    for row in 0..Native.rows(result) {
+        let columns: Vec<Value> = []
+        for index in 0..count { columns.push(column_value(result, row, index)?) }
+        rows.push(Row { values: columns })
+    }
+    rows
+}
+
+pub fn integer(row: Row, index: u64) -> i64 fails { Error } {
+    if index < row.values.len() && row.values[index] is .Integer { value } { return value }
+    fail Error { operation: "read integer column", code: MISMATCH }
+}
+
+pub fn text(row: Row, index: u64) -> str fails { Error } {
+    if index < row.values.len() && row.values[index] is .Text { value } { return value.clone() }
+    fail Error { operation: "read text column", code: MISMATCH }
+}
+
+pub fn transaction<T>(db: Connection, body: |Connection| -> Result<T, Error>) -> T needs { Native } fails { Error } {
+    execute(db, "BEGIN ISOLATION LEVEL READ COMMITTED")?
+    try {
+        let output = body(db)?
+        execute(db, "COMMIT")?
+        output
+    } catch {
+        error => {
+            execute(db, "ROLLBACK")?
+            fail error
+        }
+    }
+}
+"##
+
+const POSTGRES_BRIDGE: str = r##"#include <dlfcn.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* libpq is loaded at runtime so the Blood package does not need to bundle it. */
+typedef struct pg_conn PGconn;
+typedef struct pg_result PGresult;
+
+struct api {
+    void *library;
+    PGconn *(*connect)(const char *);
+    int (*status)(const PGconn *);
+    int (*encoding)(PGconn *, const char *);
+    void (*finish)(PGconn *);
+    PGresult *(*exec)(PGconn *, const char *, int, const unsigned int *,
+                     const char *const *, const int *, const int *, int);
+    void (*clear)(PGresult *);
+    int (*result_status)(const PGresult *);
+    int (*rows)(const PGresult *);
+    int (*columns)(const PGresult *);
+    int (*is_null)(const PGresult *, int, int);
+    unsigned int (*field_type)(const PGresult *, int);
+    int (*length)(const PGresult *, int, int);
+    char *(*value)(const PGresult *, int, int);
+};
+
+struct connection { struct api api; PGconn *db; };
+struct result { const struct api *api; PGresult *data; };
+
+#define DB(handle) ((struct connection *)(uintptr_t)(handle))
+#define RESULT(handle) ((struct result *)(uintptr_t)(handle))
+#define ARGS(handle) ((char **)(uintptr_t)(handle))
+
+static int load_libpq(struct api *api) {
+    const char *path = getenv("TYPE_O_LIBPQ");
+#if defined(__APPLE__)
+    const char *default_library = "libpq.5.dylib";
+#else
+    const char *default_library = "libpq.so.5";
+#endif
+    api->library = dlopen(path && *path ? path : default_library, RTLD_NOW | RTLD_LOCAL);
+    if (!api->library) return 0;
+#define LOAD(field, symbol) if (!(api->field = dlsym(api->library, symbol))) return 0
+    LOAD(connect, "PQconnectdb");
+    LOAD(status, "PQstatus");
+    LOAD(encoding, "PQsetClientEncoding");
+    LOAD(finish, "PQfinish");
+    LOAD(exec, "PQexecParams");
+    LOAD(clear, "PQclear");
+    LOAD(result_status, "PQresultStatus");
+    LOAD(rows, "PQntuples");
+    LOAD(columns, "PQnfields");
+    LOAD(is_null, "PQgetisnull");
+    LOAD(field_type, "PQftype");
+    LOAD(length, "PQgetlength");
+    LOAD(value, "PQgetvalue");
+#undef LOAD
+    return 1;
+}
+
+void type_o_pg_close(uint64_t db) {
+    struct connection *connection = DB(db);
+    if (connection->db) connection->api.finish(connection->db);
+    if (connection->api.library) dlclose(connection->api.library);
+    free(connection);
+}
+
+int32_t type_o_pg_open(uint64_t *out) {
+    const char *database = getenv("PGDATABASE");
+    if (!database || !*database) return 20;
+    struct connection *connection = calloc(1, sizeof(*connection));
+    if (!connection) return 7;
+    uint64_t handle = (uint64_t)(uintptr_t)connection;
+    if (!load_libpq(&connection->api)) {
+        type_o_pg_close(handle);
+        return 21;
+    }
+    connection->db = connection->api.connect("");
+    if (!connection->db || connection->api.status(connection->db) != 0 ||
+        connection->api.encoding(connection->db, "UTF8") != 0) {
+        type_o_pg_close(handle);
+        return 1;
+    }
+    *out = handle;
+    return 0;
+}
+
+uint64_t type_o_pg_arguments(uint64_t count) {
+    if (count > INT_MAX) return 0;
+    return (uint64_t)(uintptr_t)calloc(count ? count : 1, sizeof(char *));
+}
+
+void type_o_pg_free_arguments(uint64_t args, uint64_t count) {
+    for (uint64_t index = 0; index < count; ++index) free(ARGS(args)[index]);
+    free(ARGS(args));
+}
+
+int32_t type_o_pg_bind(uint64_t args, uint64_t index, const char *bytes, uint64_t size) {
+    if (size > INT_MAX || (size && memchr(bytes, 0, size))) return 20;
+    char *copy = malloc(size + 1);
+    if (!copy) return 7;
+    if (size) memcpy(copy, bytes, size);
+    copy[size] = '\0';
+    ARGS(args)[index] = copy;
+    return 0;
+}
+
+int32_t type_o_pg_run(uint64_t db, const char *sql, uint64_t args, uint64_t count, uint64_t *out) {
+    struct connection *connection = DB(db);
+    const struct api *api = &connection->api;
+    struct result *result = malloc(sizeof(*result));
+    if (!result) return 7;
+    result->api = api;
+    result->data = api->exec(connection->db, sql, (int)count, NULL,
+                            (const char *const *)ARGS(args), NULL, NULL, 0);
+    if (!result->data) { free(result); return 1; }
+    int status = api->result_status(result->data);
+    if (status != 1 && status != 2) { /* PGRES_COMMAND_OK and PGRES_TUPLES_OK */
+        api->clear(result->data);
+        free(result);
+        return status ? status : 20;
+    }
+    *out = (uint64_t)(uintptr_t)result;
+    return 0;
+}
+
+void type_o_pg_clear(uint64_t handle) {
+    struct result *result = RESULT(handle);
+    result->api->clear(result->data);
+    free(result);
+}
+
+uint64_t type_o_pg_rows(uint64_t result) { return (uint64_t)RESULT(result)->api->rows(RESULT(result)->data); }
+uint64_t type_o_pg_columns(uint64_t result) { return (uint64_t)RESULT(result)->api->columns(RESULT(result)->data); }
+
+int32_t type_o_pg_kind(uint64_t handle, uint64_t row, uint64_t column) {
+    const struct result *result = RESULT(handle);
+    if (result->api->is_null(result->data, (int)row, (int)column)) return 0;
+    switch (result->api->field_type(result->data, (int)column)) {
+        case 20: case 21: case 23: return 1; /* int8, int2, int4 */
+        case 25: case 1043: return 2; /* text, varchar */
+        default: return -1;
+    }
+}
+
+uint64_t type_o_pg_size(uint64_t result, uint64_t row, uint64_t column) {
+    return (uint64_t)RESULT(result)->api->length(RESULT(result)->data, (int)row, (int)column);
+}
+
+void type_o_pg_copy(uint64_t handle, uint64_t row, uint64_t column, char *out) {
+    const struct result *result = RESULT(handle);
+    size_t size = (size_t)result->api->length(result->data, (int)row, (int)column);
+    if (size) memcpy(out, result->api->value(result->data, (int)row, (int)column), size);
+}
+"##

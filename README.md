@@ -86,6 +86,13 @@ Set `tracker/site.url` to the app's HTTPS origin. Deploy behind the authenticate
 Caddy configuration and provision projects and memberships as described in the
 [team tracker deployment guide](https://lesliesrussell.github.io/type-o/deploy/#team-tracker).
 
+The same tracker is available with PostgreSQL through
+`./type-o new ./tracker tracker-postgres`. Its worker uses libpq, and
+`type-o migrate` applies the PostgreSQL migrations using psql.
+With DuckDB installed, `./type-o report ./tracker` reports daily issue
+activity from either database.
+[PostgreSQL setup and DuckDB reporting](https://lesliesrussell.github.io/type-o/deploy/#team-tracker)
+
 ## Map SQLite rows to Blood models
 
 The SQLite starters include a model helper for typed inserts, lookups, and
