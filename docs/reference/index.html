@@ -52,6 +52,20 @@ type-o routes --sdk &gt; tests/requests/tasks/route_sdk.blood</code></pre>
   <p>Request tests run on macOS and Linux with <code>curl</code> and the selected database tools on PATH. SQLite requires <code>sqlite3</code>. PostgreSQL requires <code>initdb</code>, <code>pg_ctl</code>, <code>psql</code>, and libpq located through <code>pg_config</code> or <code>TYPE_O_LIBPQ</code>. A PostgreSQL suite starts a private Unix-socket cluster without using the ambient PostgreSQL connection settings.</p>
   <p>Submit form fields with <code>type_o_request.post</code> and check the status, body, or Location header. Use <code>type_o_request.sql</code> to create test fixtures or verify stored state. The generated suite blocks the next audit insert and checks that the attempted edit rolls back. For an authenticated action, setting <code>Client.actor</code> exercises the normal trusted identity headers on the test server.</p>
   <p><a href="../api/#request-testing">Request testing API</a></p>
+  <h2 id="background-jobs">Background jobs</h2>
+  <p>Run <code>type-o generate jobs &lt;site&gt;</code> for the shared queue migration. Generated resources already include it. A job handler is a native Blood package in <code>src/jobs/&lt;name&gt;/</code> with an executable entry in <code>package.blood</code>. Its directory name is the job name. Build and migrate before starting the worker.</p>
+  <p>Use <code>type-o jobs --sdk sqlite</code> or <code>type-o jobs --sdk postgres</code> for the producer SDK, and <code>type-o jobs --sdk handler</code> for the worker input SDK. Give the producer and handler the same Blood <code>std.Json</code> payload type. In a database transaction, enqueue with the callback’s connection so the model write and job commit or roll back together.</p>
+  <pre><code>@derive(std.Json)
+struct SendReceipt &#123;
+    order_id: i64,
+&#125;
+
+let job = type_o_sqlite.Job&lt;SendReceipt&gt; &#123; name: "send-receipt" &#125;
+let id = type_o_sqlite.enqueue(db, job, SendReceipt &#123; order_id: order.id &#125;)?</code></pre>
+  <p>In the handler, <code>type_o_job.read&lt;SendReceipt&gt;()</code> decodes the typed payload, job ID, and attempt from stdin. Exit with status zero on success. The worker records a retry for a nonzero exit or a handler failure. The job ID stays the same across deliveries. Use it in a uniqueness constraint or another deduplication mechanism for effects that should happen once.</p>
+  <p><code>type-o jobs work &lt;site&gt;</code> runs until stopped. Use <code>--once</code> to process one eligible job and exit. Workers can share either database and reclaim expired leases. You can inspect terminal failures using the <code>state</code> and <code>last_error</code> columns of <code>typeo_jobs</code>.</p>
+  <p>In a request suite, use <code>type_o_request.queued_payloads&lt;T&gt;(name)</code> to inspect queued payloads and <code>type_o_request.work_job()</code> to execute one job against the disposable database. Generated suites verify committed jobs, rollback, and the handler’s result.</p>
+  <p><a href="../api/#jobs">Background jobs API</a></p>
   <h2 id="sqlite-models">Database models</h2>
   <p>The Notebook and SQLite tracker starters include <code>type_o_sqlite.Model</code>. Derive it alongside <code>std.Json</code> to map a Blood struct to a SQLite table. In your SQL migration, declare <code>id INTEGER PRIMARY KEY</code> and name the other columns after the struct fields. Models support <code>i64</code> and <code>str</code> fields with non-null SQLite values.</p>
   <pre><code>@derive(std.Json, type_o_sqlite.Model)

@@ -1,0 +1,90 @@
+namespace type_o
+
+const JOB_MIGRATION: str = "typeo_job_queue"
+const JOB_OUTPUT: str = ".type-o-jobs"
+const SQLITE_JOB_TIME: str = "CAST(strftime('%s', 'now') AS BIGINT)"
+const POSTGRES_JOB_TIME: str = "CAST(FLOOR(EXTRACT(EPOCH FROM clock_timestamp())) AS BIGINT)"
+
+fn queue_migration(site: str) -> str needs { std.sys.Fs } fails { BuildError, std.sys.IoError, std.Malformed } {
+    let postgres = migration_directory(site)? != std.path.join(site, "migrations")
+    let key = if postgres { "BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY" } else { "INTEGER PRIMARY KEY AUTOINCREMENT" }
+    let sql = "CREATE TABLE typeo_jobs (
+    id $key,
+    name TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'queued' CHECK (state IN ('queued', 'running', 'completed', 'dead')),
+    attempts INTEGER NOT NULL DEFAULT 0,
+    max_attempts INTEGER NOT NULL CHECK (max_attempts BETWEEN 1 AND 10),
+    available_at BIGINT NOT NULL,
+    lease_until BIGINT NOT NULL DEFAULT 0,
+    last_error TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX typeo_jobs_available ON typeo_jobs (available_at, id) WHERE state = 'queued';
+CREATE INDEX typeo_jobs_leased ON typeo_jobs (lease_until, id) WHERE state = 'running';
+"
+    write_generated_migration(site, JOB_MIGRATION, sql, .Some("DROP TABLE typeo_jobs;\n"), true)?
+}
+
+fn job_producer_sdk(postgres: bool) -> str {
+    if postgres {
+        JOB_PRODUCER_SDK.replace("namespace type_o_sqlite", "namespace type_o_postgres")
+            .replace("__CLOCK__", POSTGRES_JOB_TIME)
+    } else { JOB_PRODUCER_SDK.replace("__CLOCK__", SQLITE_JOB_TIME) }
+}
+
+fn write_job_sdk(path: str, postgres: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text(std.path.join(path, "jobs.blood"), job_producer_sdk(postgres))?
+}
+
+const JOB_PRODUCER_SDK: str = r##"namespace type_o_sqlite
+
+pub struct Job<T> {
+    name: str,
+}
+
+pub struct JobOptions {
+    max_attempts: u64 = 5,
+    delay_seconds: u64 = 0,
+}
+
+const JOB_CLOCK: str = "__CLOCK__"
+
+pub fn enqueue<T: std.Json>(db: Connection, job: Job<T>, payload: T, options: JobOptions = JobOptions {}) -> i64 needs { Native } fails { Error } {
+    let name = job.name.clone()
+    if name.is_empty() || name.len() > 64 || name.starts_with("-") || name.ends_with("-") {
+        fail Error { operation: "invalid job name", code: MISMATCH }
+    }
+    for index in 0..name.len() {
+        let byte = name.byte(index)
+        if !(byte >= 97u8 && byte <= 122u8 || byte >= 48u8 && byte <= 57u8 || byte == 45u8) {
+            fail Error { operation: "invalid job name", code: MISMATCH }
+        }
+    }
+    if options.max_attempts < 1 || options.max_attempts > 10 || options.delay_seconds > 86400 {
+        fail Error { operation: "invalid job options", code: MISMATCH }
+    }
+    let data = std.json.encode(payload)
+    if data.len() > 32768 { fail Error { operation: "job payload exceeds 32768 bytes", code: MISMATCH } }
+    let rows = query(db, "INSERT INTO typeo_jobs (name, payload, max_attempts, available_at) VALUES ($$1, $$2, $$3, $JOB_CLOCK + CAST($$4 AS BIGINT)) RETURNING id", [
+        .Text { value: name }, .Text { value: data }, .Integer { value: options.max_attempts.to_i64() },
+        .Integer { value: options.delay_seconds.to_i64() },
+    ])?
+    if rows.len() != 1 { fail Error { operation: "enqueue job did not return an ID", code: MISMATCH } }
+    integer(rows[0], 0)?
+}
+"##
+
+const JOB_HANDLER_SDK: str = r##"namespace type_o_job
+
+@derive(std.Json)
+pub struct Work<T> {
+    id: i64,
+    attempt: i64,
+    payload: T,
+}
+
+pub fn read<T: std.Json>() -> Work<T> needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let input = std.sys.Stdio.read_all_bytes(65536)?.to_str()?
+    std.json.decode<Work<T>>(input)?
+}
+"##

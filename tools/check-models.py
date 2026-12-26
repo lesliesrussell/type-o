@@ -102,8 +102,8 @@ def check_models(exe, directory, env, backend):
         f'                type_o_{backend}.execute(connection, "UPDATE resource_totals SET writes = writes + 1")?\n'
         + hook))
     migrations = site / ("migrations/postgres" if postgres else "migrations")
-    up = migrations / "001_create_entries.sql"
-    down = migrations / "down/001_create_entries.sql"
+    up = next(migrations.glob("*_create_entries.sql"))
+    down = migrations / "down" / up.name
     up.write_text(up.read_text() + "CREATE TABLE resource_totals(writes INTEGER NOT NULL);\n"
                   "INSERT INTO resource_totals VALUES (0);\n")
     down.write_text("DROP TABLE resource_totals;\n" + down.read_text())

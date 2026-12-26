@@ -108,8 +108,8 @@ def check_release(exe, directory, env, backend):
                 original.backup(copy)
 
     candidate_migrations = candidate / migrations.relative_to(site)
-    forward = candidate_migrations / "002_release_probe.sql"
-    down = candidate_migrations / "down/002_release_probe.sql"
+    forward = candidate_migrations / "003_release_probe.sql"
+    down = candidate_migrations / "down/003_release_probe.sql"
     down.write_text("DROP TABLE release_probe;\n")
     forward.write_text("CREATE TABLE release_probe(id INTEGER); INVALID SQL;\n")
     run(exe, "build", candidate, env=env)

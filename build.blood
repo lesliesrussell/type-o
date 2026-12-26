@@ -73,7 +73,7 @@ fn copy_public(source: str, destination: str) needs { std.sys.Fs } fails { Build
     for entry in std.sys.Fs.list(source)? {
         let input = std.path.join(source, entry.name)
         let output = std.path.join(destination, entry.name)
-        if entry.name == ".type-o-actions" || entry.name == "_assets" || entry.name == APP_CONFIG_FILE {
+        if entry.name == ".type-o-actions" || entry.name == JOB_OUTPUT || entry.name == "_assets" || entry.name == APP_CONFIG_FILE {
             fail BuildError { path: input.clone(), message: "Reserved output directory" }
         }
         if entry.kind is .Dir {
@@ -121,6 +121,7 @@ fn build(site: str) -> u64 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } 
     rewrite_asset_tokens(output, assets)?
     let has_islands = build_islands(std.path.join(site, "src/islands"), output)?
     let has_actions = build_actions(std.path.join(site, "src/actions"), output)?
+    build_jobs(site, output)?
     if config is .Some(app) {
         if app.authentication is .Public && has_protected_actions(output)? {
             fail BuildError { path: site.clone(), message: "Protected actions require .TrustedProxy application authentication" }

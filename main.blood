@@ -11,6 +11,9 @@ Usage
   type-o routes --sdk                         Print the Blood named-route helper
   type-o test --sdk                           Print the Blood request test helper
   type-o test [site-directory]                 Run Blood action and HTTP request tests
+  type-o jobs --sdk sqlite|postgres|handler   Print a Blood job SDK
+  type-o jobs work [site-directory] [--once]  Run the durable job worker
+  type-o generate jobs [site-directory]      Create the shared job queue migration
   type-o report [site-directory]              Analyze tracker activity with DuckDB
   type-o generate migration <name> [site-directory] [--reversible]
   type-o generate resource <name> <field:type>... [--site <directory>]
@@ -47,6 +50,19 @@ pub fn main() -> u8 {
                 std.sys.IoError { .. } => 1
             }
         }
+        if args.len() == 3 && args[0] == "jobs" && args[1] == "--sdk" {
+            let backend = args[2]
+            let source = if backend == "handler" { JOB_HANDLER_SDK.clone() }
+                else if backend == "sqlite" || backend == "postgres" { job_producer_sdk(backend == "postgres") }
+                else { "" }
+            if source.is_empty() {
+                std.sys.Stdio.eprintln("Choose sqlite, postgres, or handler")
+                return 2
+            }
+            return try { std.sys.Stdio.write_out(source)?; 0 } catch { std.sys.IoError { .. } => 1 }
+        }
+        let jobs_once = args.len() > 2 && args[0] == "jobs" && args[args.len() - 1] == "--once"
+        if jobs_once { let _ = args.pop() ?? "" }
         let deploy_json = args.len() > 2 && args[0] == "deploy" && args[args.len() - 1] == "--json"
         if deploy_json { let _ = args.pop() ?? "" }
         let migrations_json = false
@@ -78,16 +94,21 @@ pub fn main() -> u8 {
         }
         let command = args[0].clone()
         let generator = command == "generate"
+        let queue = generator && args.len() >= 2 && args[1] == "jobs"
         let resource = generator && args.len() >= 2 && args[1] == "resource"
         let server = command == "dev" || command == "preview" || command == "serve"
         let site_command = command == "routes" || command == "report" || command == "migrate" || command == "rollback" ||
             command == "test" || command == "check" || command == "build"
         let valid = if resource {
             args.len() >= 4
+        } else if queue {
+            args.len() <= 3
         } else if generator {
             (args.len() == 3 || args.len() == 4) && args[1] == "migration"
         } else if command == "new" {
             args.len() == 2 || args.len() == 3
+        } else if command == "jobs" {
+            (args.len() == 2 || (args.len() == 3 && !args[2].starts_with("--"))) && args[1] == "work"
         } else if command == "deploy" {
             (args.len() == 2 || (args.len() == 3 && !args[2].starts_with("--"))) && args[1] == "--check"
         } else if command == "migrations" {
@@ -101,7 +122,7 @@ pub fn main() -> u8 {
             std.sys.Stdio.eprintln(USAGE)
             return 2
         }
-        let site_index = if generator { 3 } else if command == "deploy" { 2 } else { 1 }
+        let site_index = if queue || command == "jobs" || command == "deploy" { 2 } else if generator { 3 } else { 1 }
         let site = if args.len() > site_index { args[site_index].clone() } else { "." }
         let port = if server && args.len() == 3 { std.num.parse_u64(args[2]) ?? 65536 } else { 4321 }
         if port > 65535 {
@@ -112,6 +133,15 @@ pub fn main() -> u8 {
             if resource {
                 let paths = generate_resource(args)?
                 std.sys.Stdio.write_out("Created $paths\n")?
+                return 0
+            }
+            if queue {
+                let paths = queue_migration(site)?
+                std.sys.Stdio.write_out(if paths.is_empty() { "Job queue migration already exists\n" } else { "Created $paths\n" })?
+                return 0
+            }
+            if command == "jobs" {
+                jobs_work(site, jobs_once)?
                 return 0
             }
             if generator {

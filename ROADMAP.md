@@ -26,6 +26,8 @@ regressions.
   and database connectivity before starting a release.
 - [x] Document and rehearse release checks, HTTP readiness, and recovery for
   SQLite and PostgreSQL.
+- [x] Provide durable Blood jobs with transactional enqueue, concurrent claims,
+  retries, lease recovery, and request-test helpers on both databases.
 
 ## Blood-native authoring
 

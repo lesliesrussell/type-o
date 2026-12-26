@@ -153,6 +153,7 @@ fn request_tests_at(site: str, suite: str, executable: str) needs { std.sys.Fs, 
     env.push("TYPE_O_TEST_URL=${url}")
     env.push("TYPE_O_TEST_ORIGIN=$origin")
     env.push("TYPE_O_TEST_DATABASE=${if postgres { "postgres" } else { "sqlite" }}")
+    env.push("TYPE_O_TEST_EXE=$executable")
     env.push("TYPE_O_TEST_SITE=${app}")
     let report = try { request_test_run("blood", ["test", "--json"], env, tests)? } catch {
         BuildError { message, .. } => fail BuildError { path: suite.clone(), message },

@@ -1,0 +1,137 @@
+namespace type_o
+
+const JOB_LEASE_SECONDS: u64 = 30
+
+struct ClaimedJob {
+    id: u64,
+    name: str,
+    payload: str,
+    attempt: u64,
+    max_attempts: u64,
+}
+
+fn build_jobs(site: str, output: str) needs { std.sys.Fs, std.sys.Process } fails { BuildError, std.sys.IoError } {
+    let source = std.path.join(site, "src/jobs")
+    if !std.sys.Fs.exists(source)? { return }
+    let target = std.path.join(output, JOB_OUTPUT)
+    for entry in std.sys.Fs.list(source)? {
+        if entry.kind != std.sys.FileKind.Dir || entry.name.starts_with(".") { continue }
+        let directory = std.path.join(source, entry.name)
+        if !std.sys.Fs.exists(std.path.join(directory, "package.blood"))? { continue }
+        if entry.name.len() > 64 || !is_slug(entry.name) {
+            fail BuildError { path: directory.clone(), message: "Use a job name with up to 64 lowercase slug characters" }
+        }
+        std.sys.Fs.make_dir_all(target)?
+        compile_action(directory, std.path.join(std.sys.Fs.resolve(target)?, action_filename(entry.name)))?
+    }
+}
+
+fn queue_sql(site: str, postgres: bool, statement: str) -> str needs { std.sys.Process } fails { BuildError, std.sys.IoError } {
+    if postgres { return run_postgres_script(site, statement, 5000000000)?.trim() }
+    let file = std.path.join(std.path.join(site, DATA_DIR), DATABASE)
+    sqlite(file, statement, false, 5000000000)?
+}
+
+fn claim_job(site: str, postgres: bool) -> Option<ClaimedJob> needs { std.sys.Process } fails { BuildError, std.sys.IoError, std.Malformed } {
+    let clock = if postgres { POSTGRES_JOB_TIME } else { SQLITE_JOB_TIME }
+    let lock = if postgres { " FOR UPDATE SKIP LOCKED" } else { "" }
+    let payload = if postgres { "encode(convert_to(payload, 'UTF8'), 'hex')" } else { "hex(CAST(payload AS BLOB))" }
+    let name = if postgres { "encode(convert_to(name, 'UTF8'), 'hex')" } else { "hex(CAST(name AS BLOB))" }
+    let output = queue_sql(site, postgres, "UPDATE typeo_jobs
+SET state = 'dead', lease_until = 0, last_error = 'lease-expired'
+WHERE state = 'running' AND lease_until <= $clock AND attempts >= max_attempts;
+UPDATE typeo_jobs
+SET state = 'running', attempts = attempts + 1, lease_until = $clock + $JOB_LEASE_SECONDS
+WHERE id = (SELECT id FROM typeo_jobs
+    WHERE attempts < max_attempts AND ((state = 'queued' AND available_at <= $clock)
+        OR (state = 'running' AND lease_until <= $clock))
+    ORDER BY available_at, id LIMIT 1$lock)
+RETURNING id, $name, $payload, attempts, max_attempts;
+")?
+    if output.is_empty() { return .None }
+    let fields = output.split("|")
+    if fields.len() != 5 { fail BuildError { path: site.clone(), message: "Invalid queue claim response" } }
+    let id = std.num.parse_u64(fields[0]) ?? 0
+    let attempt = std.num.parse_u64(fields[3]) ?? 0
+    let maximum = std.num.parse_u64(fields[4]) ?? 0
+    if id == 0 || attempt == 0 || attempt > maximum || maximum > 10 {
+        fail BuildError { path: site.clone(), message: "Invalid job ID or attempt count" }
+    }
+    .Some(ClaimedJob {
+        id,
+        name: std.text.from_utf8(std.enc.hex_decode_vec(fields[1])?)?,
+        payload: std.text.from_utf8(std.enc.hex_decode_vec(fields[2])?)?,
+        attempt,
+        max_attempts: maximum,
+    })
+}
+
+fn run_job_handler(site: str, job: ClaimedJob) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    if job.name.len() > 64 || !is_slug(job.name) { return "invalid-handler" }
+    let executable = std.path.join(std.path.join(site, "dist/$JOB_OUTPUT"), action_filename(job.name))
+    if !std.sys.Fs.exists(executable)? || std.sys.Fs.stat(executable)?.kind != std.sys.FileKind.File { return "missing-handler" }
+    let command = std.sys.command(std.sys.Fs.resolve(executable)?)
+    command.cwd = site.clone()
+    command.timeout_ns = 20000000000
+    let result = try {
+        let child = std.sys.spawn_io(command, std.sys.SpawnOptions {
+            stdin: .Pipe, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true,
+        })?
+        let input = std.bytes.of_str("{\"id\":${job.id},\"attempt\":${job.attempt},\"payload\":${job.payload}}")
+        try { child.write_all(input.view_of())? } catch {
+            error => { std.sys.IoChild.abort(move child); fail error }
+        }
+        std.sys.IoChild.close(move child)?
+    } catch {
+        std.sys.IoError { kind, .. } => return if kind is .TimedOut { "handler-timeout" } else { "handler-io" },
+    }
+    if result.status is .Code(0) { "" } else { "handler-exit" }
+}
+
+fn retry_delay(attempt: u64) -> u64 {
+    let seconds = 5u64
+    for index in 1..std.num.min(attempt, 8) {
+        seconds = std.num.min(seconds * 2, 300)
+    }
+    seconds
+}
+
+fn work_one_job(site: str, postgres: bool) -> str needs { std.sys.Fs, std.sys.Process } fails { BuildError, std.sys.IoError, std.Malformed } {
+    let .Some(job) = claim_job(site, postgres)? else { return "idle" }
+    let error = run_job_handler(site, job)?
+    let state = if error.is_empty() { "completed" } else if job.attempt >= job.max_attempts { "dead" } else { "queued" }
+    let clock = if postgres { POSTGRES_JOB_TIME } else { SQLITE_JOB_TIME }
+    let delay = if state == "queued" { retry_delay(job.attempt) } else { 0 }
+    let record = queue_sql(site, postgres, "UPDATE typeo_jobs SET state = '$state', lease_until = 0,
+available_at = $clock + $delay, last_error = '$error'
+WHERE id = ${job.id} AND state = 'running' AND attempts = ${job.attempt}
+RETURNING id;")?
+    if record.is_empty() { return "${job.id} lease-lost" }
+    if state == "queued" { return "${job.id} retry" }
+    "${job.id} $state"
+}
+
+fn jobs_work(path: str, once: bool) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { BuildError, std.sys.IoError, std.Malformed } {
+    let site = std.sys.Fs.resolve(path)?
+    let _ = require_release_build(site)?
+    let database = app_database(site)?
+    if database is .None { fail BuildError { path: site.clone(), message: "Generate and apply the job queue migration first" } }
+    let postgres = database is .PostgreSQL
+    check_compiled_database(site)?
+    check_release_tools(site, database, !(std.sys.Env.var("PGDATABASE") ?? "").is_empty())?
+    if !postgres && !std.sys.Fs.exists(std.path.join(site, "$DATA_DIR/$DATABASE"))? {
+        fail BuildError { path: site.clone(), message: "Apply migrations before starting a job worker" }
+    }
+    while true {
+        let result = work_one_job(site, postgres)?
+        if once || result != "idle" { std.sys.Stdio.write_out("$result\n")? }
+        if once { return }
+        if result == "idle" { std.sys.Clock.sleep(std.time.seconds(1)) }
+    }
+}
+
+test "job backoff doubles and is bounded" {
+    assert retry_delay(1) == 5
+    assert retry_delay(3) == 20
+    assert retry_delay(10) == 300
+}

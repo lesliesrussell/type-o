@@ -138,4 +138,30 @@ pub fn sql(statement: str) -> str needs { std.sys.Env, std.sys.Process } fails {
     command.timeout_ns = 6000000000
     run(command)?.trim()
 }
+
+pub fn queued_payloads<T: std.Json>(name: str) -> Vec<T> needs { std.sys.Env, std.sys.Process } fails { Error, std.sys.IoError, std.json.Bad } {
+    if name.is_empty() { fail Error { message: "Expected a job name" } }
+    for index in 0..name.len() {
+        let byte = name.byte(index)
+        if !(byte >= 97u8 && byte <= 122u8 || byte >= 48u8 && byte <= 57u8 || byte == 45u8) {
+            fail Error { message: "Expected a lowercase job name" }
+        }
+    }
+    let payloads: Vec<T> = []
+    let rows = sql("SELECT payload FROM typeo_jobs WHERE name = '$name' AND state = 'queued' ORDER BY id")?
+    for row in rows.lines() {
+        if !row.is_empty() { payloads.push(std.json.decode<T>(row)?) }
+    }
+    payloads
+}
+
+pub fn work_job() -> str needs { std.sys.Env, std.sys.Process } fails { Error, std.sys.IoError } {
+    let site = workspace()?
+    let exe = std.sys.Env.var("TYPE_O_TEST_EXE") ?? ""
+    if exe.is_empty() { fail Error { message: "Request test worker is unavailable" } }
+    let command = std.sys.command(exe)
+    command.args = ["jobs", "work", site, "--once"]
+    command.timeout_ns = 30000000000
+    run(command)?.trim()
+}
 "##

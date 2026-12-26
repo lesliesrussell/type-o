@@ -24,11 +24,12 @@ fn write_resource_request_test(site: str, slug: str, name: str, fields: Vec<Gene
     let field = first.name.clone()
     let source = RESOURCE_REQUEST_TEST.replace("__SLUG__", slug).replace("__FIELDS__", body)
         .replace("__RECORD_TABLE__", "type_o_$name").replace("__AUDIT_TABLE__", "typeo_audit_$name")
-        .replace("__FIELD__", field).replace("__INVALID__", draft).replace("__CHANGED__", changed).replace("__MESSAGE__", message)
+        .replace("__PROCESSED_TABLE__", "typeo_processed_$name").replace("__FIELD__", field).replace("__INVALID__", draft).replace("__CHANGED__", changed).replace("__MESSAGE__", message)
     std.sys.write_text(std.path.join(suite, "package.blood"), "Package { name: \"request_$name\" }\n")?
     std.sys.write_text(std.path.join(suite, "request_sdk.blood"), REQUEST_TEST_SDK)?
     std.sys.write_text(std.path.join(suite, "route_sdk.blood"), ROUTE_SDK)?
     std.sys.write_text(std.path.join(suite, "resource_test.blood"), source)?
+    std.sys.write_text(std.path.join(suite, "saved_job.blood"), RESOURCE_JOB_PAYLOAD)?
     suite
 }
 
@@ -58,6 +59,8 @@ __FIELDS__
         }
         let state = "SELECT revision, \"__FIELD__\" FROM __RECORD_TABLE__ WHERE id = $id"
         let audit = "SELECT event FROM __AUDIT_TABLE__ WHERE record_id = $id ORDER BY revision"
+        let created_jobs = type_o_request.queued_payloads<type_o_resource_job.Saved>("__SLUG__-saved")?
+        assert created_jobs.len() == 1 && created_jobs[0].record_id == id.to_i64() && created_jobs[0].revision == 1
         let initial = type_o_request.sql(state)?
         assert initial.starts_with("1|") && type_o_request.sql(audit)? == "created"
 
@@ -73,6 +76,7 @@ __FIELDS__
         let _ = type_o_request.sql("INSERT INTO __AUDIT_TABLE__ (record_id, revision, actor, event) VALUES ($id, 2, '', 'blocked')")?
         assert type_o_request.post(client, endpoint, fields)?.status == 500
         assert type_o_request.sql(state)? == initial && type_o_request.sql(audit)? == "created\nblocked"
+        assert type_o_request.queued_payloads<type_o_resource_job.Saved>("__SLUG__-saved")?.len() == 1
         let _ = type_o_request.sql("DELETE FROM __AUDIT_TABLE__ WHERE record_id = $id AND revision = 2")?
 
         let edited = type_o_request.post(client, endpoint, fields)?
@@ -80,6 +84,12 @@ __FIELDS__
         assert type_o_request.post(client, endpoint, fields)?.status == 409
         assert type_o_request.sql(state)? == "2|__CHANGED__"
         assert type_o_request.sql(audit)? == "created\nedited"
+        let saved_jobs = type_o_request.queued_payloads<type_o_resource_job.Saved>("__SLUG__-saved")?
+        assert saved_jobs.len() == 2 && saved_jobs[1].record_id == id.to_i64() && saved_jobs[1].revision == 2
+        assert type_o_request.work_job()?.ends_with(" completed")
+        assert type_o_request.work_job()?.ends_with(" completed")
+        assert type_o_request.work_job()? == "idle"
+        assert type_o_request.sql("SELECT revision FROM __PROCESSED_TABLE__ WHERE record_id = $id ORDER BY revision")? == "1\n2"
     }
 }
 "##

@@ -39,12 +39,13 @@ fn next_migration_name(files: Vec<str>, name: str) -> str {
     candidate
 }
 
-fn generate_migration(site: str, name: str, reversible: bool = false) -> str needs { std.sys.Fs } fails { BuildError, std.sys.IoError } {
+fn generate_migration(site: str, name: str, reversible: bool = false) -> str needs { std.sys.Fs } fails { BuildError, std.sys.IoError, std.Malformed } {
+    if name == JOB_MIGRATION { fail BuildError { path: site.clone(), message: "Use generate jobs for the framework queue migration" } }
     let down: Option<str> = if reversible { .Some(MIGRATION_DRAFT) } else { .None }
     write_generated_migration(site, name, MIGRATION_DRAFT, down)?
 }
 
-fn write_generated_migration(site: str, name: str, sql: str, rollback_sql: Option<str>) -> str needs { std.sys.Fs } fails { BuildError, std.sys.IoError } {
+fn write_generated_migration(site: str, name: str, sql: str, rollback_sql: Option<str>, reuse: bool = false) -> str needs { std.sys.Fs } fails { BuildError, std.sys.IoError, std.Malformed } {
     if name.len() > 64 || !is_slug(name.replace("_", "-")) {
         fail BuildError { path: site.clone(), message: "Use a short lowercase migration name with letters, digits, hyphens, or underscores" }
     }
@@ -55,7 +56,18 @@ fn write_generated_migration(site: str, name: str, sql: str, rollback_sql: Optio
     std.sys.Fs.make_dir_all(directory)?
     let lock = std.path.join(directory, ".type-o-generate.lock")
     std.sys.Fs.with_lock(lock, .Exclusive) {
-        let file = next_migration_name(migration_names(directory)?, name)
+        let files = migration_names(directory)?
+        if reuse {
+            for existing in files {
+                if !existing.ends_with("_$name.sql") { continue }
+                let existing_path = std.path.join(directory, existing)
+                if std.sys.Fs.read_text(existing_path)? != sql {
+                    fail BuildError { path: existing_path.clone(), message: "Reserved migration differs from the framework schema" }
+                }
+                return ""
+            }
+        }
+        let file = next_migration_name(files, name)
         let path = std.path.join(directory, file)
         if std.sys.Fs.exists(path)? {
             fail BuildError { path: path.clone(), message: "Migration already exists" }

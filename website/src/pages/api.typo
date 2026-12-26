@@ -10,6 +10,7 @@ const root = "../"
       <a href="#templates">Templates</a>
       <a href="#actions">Routes and actions</a>
       <a href="#request-testing">Request testing</a>
+      <a href="#jobs">Background jobs</a>
       <a href="#browser">Browser bindings</a>
       <a href="#database">Database API</a>
       <a href="#deployment">Service configuration</a>
@@ -42,6 +43,9 @@ const root = "../"
           <tr><td><code>migrations [site] [--json] [--check]</code></td><td>Compare migration files with the database history. Status is read-only. With <code>--check</code>, exit 1 if any migration is pending, a draft, modified, or missing.</td></tr>
           <tr><td><code>migrate [site]</code></td><td>Apply ordered SQL migrations. SQLite uses <code>migrations/*.sql</code>. PostgreSQL uses <code>migrations/postgres/*.sql</code>.</td></tr>
           <tr><td><code>rollback [site]</code></td><td>Reverse the latest recorded migration using the rollback SQL saved when it was applied.</td></tr>
+          <tr><td><code>generate jobs [site]</code></td><td>Create the shared, reversible queue migration once.</td></tr>
+          <tr><td><code>jobs work [site] [--once]</code></td><td>Run compiled Blood job handlers from a migrated queue. With <code>--once</code>, claim at most one job.</td></tr>
+          <tr><td><code>jobs --sdk sqlite|postgres|handler</code></td><td>Print the producer SDK for a database adapter or the handler input SDK.</td></tr>
           <tr><td><code>report [site]</code></td><td>Use DuckDB to emit daily tracker activity counts per project as CSV.</td></tr>
           <tr><td><code>help</code>, <code>--version</code></td><td>Print usage or the CLI version.</td></tr>
         </tbody>
@@ -116,6 +120,8 @@ const root = "../"
           <tr><td><code>get(client, path)</code></td><td>Send a GET to a path on the local test server.</td></tr>
           <tr><td><code>post(client, path, fields)</code></td><td>Send form-encoded <code>Field</code> values with the test origin. Fields have a <code>name</code> and <code>value</code>.</td></tr>
           <tr><td><code>header(response, name)</code></td><td>Read a response header case-insensitively as <code>Option&lt;str&gt;</code>.</td></tr>
+          <tr><td><code>queued_payloads&lt;T&gt;(name)</code></td><td>Read and decode queued payloads for the named job in queue ID order.</td></tr>
+          <tr><td><code>work_job()</code></td><td>Run one eligible job in the disposable app and return its worker outcome.</td></tr>
           <tr><td><code>sql(statement)</code></td><td>Run fixture SQL against the disposable database. Return query rows as newline-separated text with pipe-separated columns.</td></tr>
         </tbody>
       </table></div>
@@ -123,6 +129,21 @@ const root = "../"
       <p><a href="../reference/#request-tests">Request testing guide</a></p>
     </section>
 
+    <section id="jobs">
+      <h2>Background jobs</h2>
+      <div class="api-table"><table>
+        <thead><tr><th scope="col">Operation</th><th scope="col">Behavior</th></tr></thead>
+        <tbody>
+          <tr><td><code>Job&lt;T&gt; &#123; name &#125;</code></td><td>Associate a job name with its Blood JSON payload type. Names are lowercase slugs up to 64 bytes.</td></tr>
+          <tr><td><code>enqueue(db, job, payload, options = JobOptions &#123;&#125;)</code></td><td>Insert a job using the caller’s database connection and return its integer ID. The JSON payload may contain up to 32 KiB.</td></tr>
+          <tr><td><code>JobOptions &#123; max_attempts, delay_seconds &#125;</code></td><td>Set 1 to 10 delivery attempts (default 5) and an initial delay from 0 to 86,400 seconds (default 0).</td></tr>
+          <tr><td><code>type_o_job.read&lt;T&gt;()</code></td><td>Read the handler’s <code>Work&lt;T&gt;</code> with <code>id</code>, <code>attempt</code>, and <code>payload</code>.</td></tr>
+        </tbody>
+      </table></div>
+      <p>A worker claims a job with a 30-second lease and gives the handler 20 seconds. Retries start at 5 seconds and double up to 300 seconds. A job whose final attempt fails or expires moves to <code>dead</code>. Older attempts cannot overwrite the outcome from a newer claim. Delivery is at least once.</p>
+      <p><code>jobs work --once</code> prints <code>idle</code> or an ID and outcome such as <code>completed</code>, <code>retry</code>, <code>dead</code>, or <code>lease-lost</code>. A handled retry or dead job is a successful worker invocation. Queue and configuration errors exit nonzero.</p>
+      <p><a href="../reference/#background-jobs">Background jobs guide</a></p>
+    </section>
     <section id="browser">
       <h2>Browser bindings</h2>
       <p>Add <code>&lt;!-- type-o:live --&gt;</code> to opt into the generated loader. Use unique IDs on live regions and patch targets.</p>

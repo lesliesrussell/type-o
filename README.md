@@ -76,6 +76,25 @@ the same transaction. Run `type-o routes ./tracker` after building
 to inspect the generated endpoints. Start with the [resource guide](https://lesliesrussell.github.io/type-o/start/#generate-a-resource)
 for the route, authentication settings, and backend requirements.
 
+## Run background jobs
+
+Generated resources enqueue a typed follow-up in the same transaction as the
+record and its audit entry. Build and migrate the app, then run the worker
+alongside the web service.
+
+```sh
+type-o build ./tracker
+type-o migrate ./tracker
+type-o jobs work ./tracker
+```
+
+Existing apps can add the shared schema with `type-o generate jobs ./tracker`.
+Job handlers are Blood packages under `src/jobs/`. SQLite and PostgreSQL
+workers retry failures and reclaim expired leases. Delivery is at least once,
+so handlers can use the job ID to deduplicate their effects. See the
+[background jobs guide](https://lesliesrussell.github.io/type-o/reference/#background-jobs)
+for authoring, deployment, and request tests.
+
 ## Check a production release
 
 Use `type-o config --sdk` to define a typed Blood app configuration for the

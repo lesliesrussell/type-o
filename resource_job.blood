@@ -1,0 +1,54 @@
+namespace type_o
+
+fn job_source(source: str, postgres: bool) -> str {
+    if postgres {
+        source.replace("type_o_sqlite.", "type_o_postgres.").replace("open(\".type-o-data/app.sqlite3\")", "open()")
+    } else { source.clone() }
+}
+
+fn write_saved_job(site: str, slug: str, name: str, postgres: bool) -> str needs { std.sys.Fs } fails { BuildError, std.sys.IoError } {
+    let directory = std.path.join(site, "src/jobs")
+    std.sys.Fs.make_dir_all(directory)?
+    let path = std.path.join(directory, "$slug-saved")
+    if std.sys.Fs.exists(path)? { fail BuildError { path: path.clone(), message: "Job already exists" } }
+    std.sys.Fs.create_dir_mode(path, 493u32)?
+    errdefer {
+        try { std.sys.Fs.remove_tree(path)? } catch { std.sys.IoError { .. } => {} }
+    }
+    write_database_adapter(path, postgres)?
+    let package = if postgres { POSTGRES_PACKAGE.replace("\"tracker\"", "\"$name-saved\"").replace("tracker.main", "resource_job.main") }
+        else { APP_PACKAGE.replace("\"notes\"", "\"$name-saved\"").replace("notes.main", "resource_job.main") }
+    std.sys.write_text(std.path.join(path, "package.blood"), package)?
+    std.sys.write_text(std.path.join(path, "handler_sdk.blood"), JOB_HANDLER_SDK)?
+    std.sys.write_text(std.path.join(path, "saved_job.blood"), RESOURCE_JOB_PAYLOAD)?
+    std.sys.write_text(std.path.join(path, "main.blood"), job_source(RESOURCE_JOB_HANDLER, postgres).replace("__TABLE__", "typeo_processed_$name"))?
+    path
+}
+
+const RESOURCE_JOB_PAYLOAD: str = r##"namespace type_o_resource_job
+
+@derive(std.Json)
+pub struct Saved {
+    record_id: i64,
+    revision: i64,
+}
+"##
+
+const RESOURCE_JOB_HANDLER: str = r##"namespace resource_job
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, type_o_sqlite.Native } {
+        try {
+            let job = type_o_job.read<type_o_resource_job.Saved>()?
+            let db = type_o_sqlite.open(".type-o-data/app.sqlite3")?
+            defer type_o_sqlite.close(move db)
+            type_o_sqlite.execute(db, "INSERT INTO __TABLE__ (job_id, record_id, revision) VALUES ($$1, $$2, $$3) ON CONFLICT (job_id) DO NOTHING", [
+                .Integer { value: job.id }, .Integer { value: job.payload.record_id }, .Integer { value: job.payload.revision },
+            ])?
+            0
+        } catch {
+            _ => 1,
+        }
+    }
+}
+"##
