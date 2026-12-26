@@ -4,15 +4,19 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
+from html import unescape
+import json
 import os
+import re
 from pathlib import Path
 import runpy
 import secrets
+import sqlite3
 import subprocess
 import sys
 import tempfile
 from urllib.error import HTTPError
-from urllib.parse import urlencode
+from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -79,6 +83,50 @@ def check_concurrent_edits(exe, site, directory, env, first):
     assert "Concurrent save" in next(body for status, body in results if status == 409)
 
 
+def check_project_pagination(site, env, client, postgres):
+    seed = """
+        WITH RECURSIVE numbers(n) AS (
+            SELECT 1 UNION ALL SELECT n + 1 FROM numbers WHERE n < 55
+        )
+        INSERT INTO issues(project_id, title)
+        SELECT 1, 'Page & + % "check" ' || CAST(n AS TEXT) FROM numbers ORDER BY n;
+        INSERT INTO issues(project_id, title) VALUES (2, 'Page & + % "check" private');
+    """
+    if postgres:
+        run("psql", "-qc", seed, env=env)
+    else:
+        with sqlite3.connect(site / ".type-o-data/app.sqlite3") as db:
+            db.executescript(seed)
+
+    term = 'Page & + % "check"'
+    project = "/projects/1/"
+    first_url = project + "?" + urlencode({"q": term})
+    status, first = client("viewer", first_url)
+    assert status == 200 and "private" not in first
+    assert first.count(' · open</li>') == 50
+    match = re.search(r'href="([^"]+)">Older issues</a>', first)
+    assert match is not None
+    older_url = unescape(match.group(1))
+    query = parse_qs(urlsplit(older_url).query)
+    assert query["q"] == [term] and int(query["before"][0]) > 0
+
+    status, older = client("viewer", older_url)
+    assert status == 200 and older.count(' · open</li>') == 5
+    assert "Older issues" not in older and "Newest issues" in older
+    issue_links = r'href="(/projects/1/issues/\d+/)"'
+    assert set(re.findall(issue_links, first)).isdisjoint(re.findall(issue_links, older))
+
+    refresh = re.search(r'href="([^"]+)" data-live-refresh', older)
+    assert refresh is not None and unescape(refresh.group(1)) == older_url
+    status, body = client("viewer", older_url, live=True)
+    assert status == 200
+    patch = json.loads(body)["patches"][0]
+    assert patch["id"] == "tracker-list"
+    assert re.findall(issue_links, patch["html"]) == re.findall(issue_links, older)
+    assert client("outsider", older_url, live=True)[0] == 404
+    assert client("viewer", project + "?before=9999999999999999999")[0] == 422
+
+
 def check_backend(exe, directory, env, starter):
     postgres = starter == "tracker-postgres"
     site = directory / starter
@@ -99,6 +147,7 @@ def check_backend(exe, directory, env, starter):
         AUTH["check_tracker"](client)
         if postgres:
             check_concurrent_edits(exe, site, directory, env, client)
+        check_project_pagination(site, env, client, postgres)
 
     report = run(exe, "report", site, env=env)
     assert "day,project_id,created,edited" in report
@@ -109,7 +158,7 @@ def check_backend(exe, directory, env, starter):
         env=env, cwd=site)
     assert run("duckdb", "-csv", "-noheader", "-c",
                "SELECT COUNT(*) FROM read_parquet('activity.parquet');", env=env, cwd=site).strip() == "2"
-    print(f"{starter}: migrations, permissions, edits, DuckDB and Parquet passed", flush=True)
+    print(f"{starter}: migrations, permissions, edits, pagination, DuckDB and Parquet passed", flush=True)
 
 
 def main():

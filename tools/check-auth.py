@@ -13,7 +13,7 @@ import socket
 import subprocess
 import tempfile
 import time
-from urllib.parse import urlencode
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 ROOT = Path(__file__).resolve().parent.parent
 APP_HOST = "app.type-o.test"
@@ -360,6 +360,21 @@ def check_tracker_browser(chromium, app_origin, auth_origin, users):
             assert pending.value.status == 303
             expect(bob.get_by_role("heading", name="Bob's stale draft")).to_be_visible()
             expect(bob.get_by_text("bob edited this issue")).to_have_count(1)
+
+            search = "Bob's stale draft"
+            bob.goto(app_origin + "/projects/1/?" + urlencode({"q": search}))
+            link = bob.get_by_role("link", name=search, exact=True)
+            link.focus()
+            before_refresh = link.element_handle()
+            with bob.expect_response(
+                lambda response: response.request.headers.get("x-type-o-live") == "1"
+                and parse_qs(urlsplit(response.url).query).get("q") == [search],
+                timeout=15000,
+            ) as pending:
+                expect(link).to_be_focused()
+            assert pending.value.ok
+            before_refresh.wait_for_element_state("hidden")
+            expect(link).to_be_focused()
         finally:
             browser.close()
 

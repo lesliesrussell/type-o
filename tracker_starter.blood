@@ -101,6 +101,7 @@ pub struct Input {
     @type_o_forms.Fields(path, max_bytes: 19) project: u64 = std.u64.MAX,
     @type_o_forms.Fields(path, max_bytes: 19) issue: u64 = std.u64.MAX,
     @type_o_forms.Fields(query, max_bytes: 240) q: str = "",
+    @type_o_forms.Fields(query, max_bytes: 19) before: u64 = 0,
     @type_o_forms.Fields(max_bytes: 19) board: u64 = 0,
     @type_o_forms.Fields(max_bytes: 19) ticket: u64 = 0,
     @type_o_forms.Fields(max_bytes: 19) revision: u64 = 0,
@@ -177,20 +178,50 @@ fn dashboard(db: type_o_sqlite.Connection, actor: str) -> Page needs { type_o_sq
     Page { html: document("Your projects", body) }
 }
 
-fn project_page(db: type_o_sqlite.Connection, project: i64, name: str, editor: bool, q: str, live: bool, draft: Option<str> = .None) -> Page needs { type_o_sqlite.Native } fails { type_o_sqlite.Error } {
-    let rows = type_o_sqlite.query(db, "SELECT id, title, status FROM issues WHERE project_id = $$1 AND $SEARCH_FUNCTION(lower(title), lower($$2)) > 0 ORDER BY id DESC LIMIT 50", [number(project), text(q)])?
-    let list = "<section id=\"tracker-list\"><h2>Issues</h2>"
+const ISSUES_PER_PAGE: u64 = 50
+
+fn project_url(project: i64, q: str, before: u64) -> str {
+    let url = "/projects/$project/"
+    if !q.is_empty() {
+        url.push("?q=")
+        std.enc.push_percent(mut url, q, .Component)
+    }
+    if before != 0 {
+        url.push(if q.is_empty() { "?before=$before" } else { "&before=$before" })
+    }
+    escape(url)
+}
+
+fn project_page(db: type_o_sqlite.Connection, project: i64, name: str, editor: bool, q: str, before: u64, live: bool, draft: Option<str> = .None) -> Page needs { type_o_sqlite.Native } fails { type_o_sqlite.Error } {
+    let ceiling = if before == 0 { std.i64.MAX } else { (before - 1).to_i64() }
+    let limit = (ISSUES_PER_PAGE + 1).to_i64()
+    let rows = type_o_sqlite.query(db, "SELECT id, title, status FROM issues WHERE project_id = $$1 AND $SEARCH_FUNCTION(lower(title), lower($$2)) > 0 AND id <= $$3 ORDER BY id DESC LIMIT $$4", [number(project), text(q), number(ceiling), number(limit)])?
+    let list = "<section id=\"tracker-list\"><h2 tabindex=\"-1\" data-live-focus>Issues</h2>"
     if rows.is_empty() {
         list.push("<p>No matching issues.</p>")
     } else {
         list.push("<ul>")
-        for row in rows {
+        for index in 0..std.num.min(rows.len(), ISSUES_PER_PAGE) {
+            let row = rows[index]
             let id = type_o_sqlite.integer(row, 0)?
             let title = escape(type_o_sqlite.text(row, 1)?)
             let status = escape(type_o_sqlite.text(row, 2)?)
-            list.push("<li><a href=\"/projects/$project/issues/$id/\">$title</a> · $status</li>")
+            list.push("<li><a id=\"issue-link-$id\" href=\"/projects/$project/issues/$id/\">$title</a> · $status</li>")
         }
         list.push("</ul>")
+    }
+    if before != 0 || rows.len() > ISSUES_PER_PAGE {
+        list.push("<nav aria-label=\"Issue pages\">")
+        if before != 0 {
+            let newest = project_url(project, q, 0)
+            list.push("<a id=\"newest-issues\" href=\"$newest\">Newest issues</a> ")
+        }
+        if rows.len() > ISSUES_PER_PAGE {
+            let next = type_o_sqlite.integer(rows[ISSUES_PER_PAGE - 1], 0)?.to_u64()
+            let older = project_url(project, q, next)
+            list.push("<a id=\"older-issues\" href=\"$older\">Older issues</a>")
+        }
+        list.push("</nav>")
     }
     list.push("</section>")
     if live { return Page { patches: [Patch { id: "tracker-list", html: list }] } }
@@ -198,9 +229,8 @@ fn project_page(db: type_o_sqlite.Connection, project: i64, name: str, editor: b
     let label = escape(name)
     let query = escape(q)
     let body = "<main id=\"team-project\" data-live-region data-live-interval=\"5000\"><p><a href=\"/\">Your projects</a></p><h1>$label</h1><form method=\"get\" action=\"/projects/$project/\"><label for=\"issue-search\">Search titles</label><input type=\"search\" id=\"issue-search\" name=\"q\" value=\"$query\" maxlength=\"240\"><button>Search</button></form>"
-    if q.is_empty() {
-        body.push("<a href=\"/projects/$project/\" data-live-refresh hidden>Refresh issues</a>")
-    }
+    let refresh = project_url(project, q, before)
+    body.push("<a href=\"$refresh\" data-live-refresh hidden>Refresh issues</a>")
     if editor {
         let value = escape(draft ?? "")
         let invalid = if draft.is_some() { " aria-invalid=\"true\" aria-describedby=\"new-title-error\" autofocus" } else { "" }
@@ -209,7 +239,7 @@ fn project_page(db: type_o_sqlite.Connection, project: i64, name: str, editor: b
         body.push("<button>Create issue</button></form>")
     }
     body.push("$list</main>")
-    Page { status: if draft.is_some() { 422 } else { 200 }, html: document(name, body, q.is_empty()) }
+    Page { status: if draft.is_some() { 422 } else { 200 }, html: document(name, body, true) }
 }
 
 fn issue_redirect(project: i64, issue: i64) -> Page {
@@ -275,13 +305,14 @@ fn scoped(db: type_o_sqlite.Connection, input: Input) -> Page needs { type_o_sql
     if issue == 0 {
         if !input.read {
             if title.is_empty() {
-                return project_page(db, project, name, editor, "", false, .Some(input.title.clone()))?
+                return project_page(db, project, name, editor, "", 0, false, .Some(input.title.clone()))?
             }
             let created = type_o_sqlite.insert_model(db, "issues", Issue { project_id: project, title: title.clone() })?
             type_o_sqlite.execute(db, "INSERT INTO activity(issue_id, actor, event) VALUES ($$1, $$2, 'created')", [number(created.id), text(input.actor)])?
             return issue_redirect(project, created.id)
         }
-        return project_page(db, project, name, editor, input.q.trim(), input.live)?
+        if input.before > std.i64.MAX.to_u64() { return failure(422, "Issue cursor is out of range") }
+        return project_page(db, project, name, editor, input.q.trim(), input.before, input.live)?
     }
     let scope = type_o_sqlite.ModelFilter { column: "project_id", value: number(project) }
     let .Some(current) = type_o_sqlite.find_model(db, "issues", Issue {}, issue, [scope.clone()])? else {

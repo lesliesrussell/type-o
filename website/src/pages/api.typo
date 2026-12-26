@@ -112,7 +112,7 @@ const root = "../"
           <tr><td><code>data-live-region</code></td><td>Mark the region that receives updates.</td></tr>
           <tr><td><code>data-live-form</code>, <code>data-live-get</code></td><td>Enhance a same-origin GET or POST form or a GET link.</td></tr>
           <tr><td><code>data-live-search</code>, <code>data-live-error</code></td><td>Submit search as the user types and show inline errors for a named field.</td></tr>
-          <tr><td><code>data-live-focus</code>, <code>data-live-preserve</code>, <code>data-live-status</code></td><td>Provide a focus target, a named control whose draft survives updates, and a status element.</td></tr>
+          <tr><td><code>data-live-focus</code>, <code>data-live-preserve</code>, <code>data-live-status</code></td><td>Provide a focus target, a named control whose draft survives updates, and a status element. Background patches can restore focus to a replaced control with the same ID.</td></tr>
           <tr><td><code>data-live-interval</code>, <code>data-live-refresh</code></td><td>Set a refresh interval of at least 5000 ms and supply the GET URL on an anchor.</td></tr>
           <tr><td><code>data-live-channel</code>, <code>data-live-notify</code></td><td>Subscribe a region to a named channel and notify listening tabs after successful mutations.</td></tr>
           <tr><td><code>data-live-drag</code>, <code>data-live-drop</code>, <code>data-live-value</code></td><td>Mark a drag handle and assign a form field and value at its drop target. Provide a native form control for the same action.</td></tr>

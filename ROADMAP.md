@@ -96,6 +96,8 @@ regressions.
   Validation errors and stale edits keep their error statuses.
 - [x] Preserve tracker drafts after conflicting edits and show the latest
   saved values. Return inline feedback for blank titles and invalid status.
+- [x] Page project issues with a cursor. Keep the search and cursor on
+  automatic refresh and enforce project membership on every page.
 - [ ] Put the tracker on a shared host using the public release workflow.
   The first release and restart were exercised on loopback.
 
