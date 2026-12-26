@@ -1,0 +1,41 @@
+namespace type_o
+
+@derive(std.Json)
+struct RequestLog {
+    event: str = "http_request",
+    request_id: str,
+    timestamp_ms: i64 = 0,
+    method: str = "",
+    route: str = "",
+    status: u64 = 0,
+    duration_ms: u64 = 0,
+    @std.Json(omit_empty) action: str = "",
+    @std.Json(omit_empty) execution: str = "",
+    action_ms: Option<u64> = .None,
+    @std.Json(omit_empty) error: str = "",
+    @std.Json(omit_empty) io_kind: str = "",
+    exit_code: Option<u8> = .None,
+    signal: Option<u8> = .None,
+}
+
+fn request_id_prefix() -> str needs { std.sys.Random } fails { std.sys.IoError } {
+    let nonce = try { std.sys.Random.bytes(8)? } catch {
+        std.os.Errno { code } => fail std.sys.IoError { kind: .Other { code }, path: "request IDs" }
+    }
+    let id = std.bytes.Bytes.new()
+    for byte in nonce { id.push_hex(byte.to_u64(), 2, .Lower) }
+    id.into_str_lossy()
+}
+
+fn request_status(status: str) -> u64 {
+    if status.len() < 3 { return 0 }
+    std.num.parse_u64(status[0..3]) ?? 0
+}
+
+fn log_request(mut trace: RequestLog, started: u64, production: bool) needs { std.sys.Stdio, std.sys.Clock } {
+    if production || trace.status >= 500 || !trace.io_kind.is_empty() {
+        trace.timestamp_ms = std.sys.Clock.wall().ns / 1000000i64
+        trace.duration_ms = (std.perf.now_ns() - started) / 1000000
+        std.sys.Stdio.eprintln(std.json.encode(trace))
+    }
+}

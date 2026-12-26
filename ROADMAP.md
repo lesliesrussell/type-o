@@ -39,7 +39,7 @@ need browser behavior opt into one framework-provided loader.
 
 ## Where to pick up
 
-Make production routine. Add structured request and action logs next.
+Make production routine. Verify deploy, restart, and rollback next.
 
 - [x] Provide a reusable Blood SQLite API with bound parameters,
   transactions, and persistent connections. Notebook keeps one connection
@@ -47,10 +47,11 @@ Make production routine. Add structured request and action logs next.
 - [x] Verify sign-in against a real identity gateway. The Caddy and
   Authelia HTTPS test covers account isolation, spoofed identity headers,
   cross-origin writes, and session revocation.
-- [ ] Add structured request and action logs with request IDs and useful
-  failure details. Keep credentials and form bodies out of logs.
-- [ ] Provide a documented deploy, restart, and rollback path. Exercise a
-  failed migration, a failed app build, and database backup and restore.
+- [x] Add structured request and action logs with request IDs and failure
+  details. Verified concurrent JSON logs, worker correlation, and Caddy
+  filtering of private request values.
+- [x] Provide a documented SQLite deploy, restart, and rollback path. Verified
+  failed builds and migrations, database backup, and restore with Notebook.
 
 ## Expand browser capabilities
 

@@ -18,6 +18,7 @@ struct ActionSpec {
     execution: str = "serial",
     fragments: bool = false,
     live_queries: bool = false,
+    trace: bool = false,
     authenticated: bool = false,
     fields: Vec<ActionField> = [],
 }
@@ -195,7 +196,8 @@ fn decode_action_spec(text: str, path: str) -> ActionSpec fails { BuildError } {
     let seen: Vec<str> = []
     for field in spec.fields {
         if !is_slug(field.name) || field.name == "actor" || (spec.fragments && field.name == "live") ||
-            (spec.live_queries && field.name == "read") || seen.contains(field.name) ||
+            (spec.live_queries && field.name == "read") ||
+            (spec.trace && field.name == "request_id") || seen.contains(field.name) ||
             (field.type != "text" && field.type != "u64") || field.max_bytes > 8192 ||
             (field.path && (field.query || field.required)) {
             fail BuildError { path: path.clone(), message: "Invalid or repeated field: ${field.name}" }

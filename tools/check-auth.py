@@ -201,6 +201,32 @@ def check_sessions(directory, app_origin, auth_origin, backend_origin, users):
     assert status == 200 and json.loads(payload)["status"] == "OK", "Sign-out failed"
     assert denied(request(directory, app_origin, "/", jar=copied_session)[0]), "Old session survived sign-out"
     assert request(directory, app_origin, "/", jar=jars["bob"])[0] == 200, "Bob was signed out too"
+    status, _ = request(directory, app_origin, "/?query-marker=private-query-marker", jar=jars["bob"],
+                        headers=(("Authorization", "Bearer private-header-marker"),))
+    assert status == 422
+
+
+def check_logs(directory, secrets_to_omit):
+    logs = [(directory / f"{service}.log").read_text() for service in ("type-o", "caddy")]
+    for secret in secrets_to_omit:
+        assert all(secret not in log for log in logs), "A private request value was logged"
+
+    records = [json.loads(line) for line in logs[0].splitlines() if line.startswith("{")]
+    requests = [record for record in records if record.get("event") == "http_request"]
+    ids = {record["request_id"] for record in requests}
+    assert requests and len(ids) == len(requests), "Request IDs were missing or repeated"
+    assert any(row["route"] == "/notes/[id]/" and row["status"] == 404 for row in requests)
+    assert any(row.get("action") == "notes" and row.get("execution") == "worker" for row in requests)
+
+    proxy_records = [json.loads(line) for line in logs[1].splitlines() if line.startswith("{")]
+    access = [row for row in proxy_records if row.get("logger", "").startswith("http.log.access")
+              and row.get("request", {}).get("host", "").split(":", 1)[0] == APP_HOST]
+    assert access, "No app access logs were recorded"
+    assert all("uri" not in row["request"] and "headers" not in row["request"] for row in access)
+    proxy_ids = {value for row in access for key, values in row.get("resp_headers", {}).items()
+                 if key.lower() == "x-request-id" for value in values}
+    assert ids & proxy_ids, "No type-o request ID appeared in Caddy’s response log"
+
 
 
 def main():
@@ -246,7 +272,9 @@ def main():
             stack.enter_context(process("caddy", [args.caddy, "run", "--config", directory / "Caddyfile", "--adapter", "caddyfile"], directory, env, https_port))
             wait_for_tls(directory, app_origin, auth_origin)
             check_sessions(directory, app_origin, auth_origin, backend_origin, users)
-    print("Passed real Authelia sign-in, proxy header checks, per-user note isolation, and session revocation.")
+        check_logs(directory, [*users.values(), env["TYPE_O_AUTH_KEY"], "private-header-marker",
+                               "private-query-marker", "Private note from alice", "Private note from bob"])
+    print("Passed Authelia sign-in, proxy header checks, per-user isolation, revocation, and log privacy.")
 
 
 if __name__ == "__main__":

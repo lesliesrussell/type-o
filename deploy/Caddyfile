@@ -1,5 +1,13 @@
 {$TYPE_O_HOST} {
-	log
+	log {
+		format filter {
+			wrap json
+			request>uri delete
+			request>headers delete
+			resp_headers>Set-Cookie delete
+			resp_headers>Location delete
+		}
+	}
 	request_body {
 		max_size 8192
 	}

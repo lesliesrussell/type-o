@@ -370,6 +370,7 @@ pub struct Contract {
     execution: str = "serial",
     fragments: bool = false,
     live_queries: bool = false,
+    trace: bool = false,
     authenticated: bool = false,
     @std.Json(raw) fields: str,
 }

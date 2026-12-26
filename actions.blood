@@ -162,7 +162,7 @@ fn run_action(executable: str, site: str, body: [u8]) -> std.sys.Output needs { 
     let command = std.sys.command(executable)
     command.cwd = site.clone()
     command.timeout_ns = 3000000000
-    let child = std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true })?
+    let child = std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true })?
     try { child.write_all(body)? } catch {
         error => {
             std.sys.IoChild.abort(move child)
@@ -172,39 +172,46 @@ fn run_action(executable: str, site: str, body: [u8]) -> std.sys.Output needs { 
     std.sys.IoChild.close(move child)?
 }
 
-fn serve_action(client: std.os.Fd, request: HttpRequest, root: str, origin: str, path: str, deadline: u64, proxy_key: str, runtime: ActionRuntime) needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+fn serve_action(client: std.os.Fd, mut trace: RequestLog, request: HttpRequest, root: str, origin: str, path: str, deadline: u64, proxy_key: str, runtime: ActionRuntime) needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
     let plain = "text/plain; charset=utf-8"
+    trace.route = "/_actions/[name]"
     let name = path[ACTION_PREFIX.len()..path.len()].trim()
     if !is_slug(name) {
-        respond(client, "404 Not Found", plain, "Action not found\n", false)?
+        trace.error = "action_not_found"
+        respond(client, mut trace, "404 Not Found", plain, "Action not found\n", false)?
         return
     }
     let .Some(length) = form_length(request.headers, origin) else {
-        respond(client, "400 Bad Request", plain, "Expected a same-origin URL-encoded form\n", false)?
+        trace.error = "invalid_action_form"
+        respond(client, mut trace, "400 Bad Request", plain, "Expected a same-origin URL-encoded form\n", false)?
         return
     }
     let executable = std.path.join(std.path.join(root, ".type-o-actions"), action_filename(name))
     let action = try { std.sys.Fs.stat(executable)? } catch {
         std.sys.IoError { kind: .NotFound | .NotDir, .. } => {
-            respond(client, "404 Not Found", plain, "Action not found\n", false)?
+            trace.error = "action_not_found"
+            respond(client, mut trace, "404 Not Found", plain, "Action not found\n", false)?
             return
         },
         _ => ?
     }
     if action.kind != std.sys.FileKind.File {
-        respond(client, "404 Not Found", plain, "Action not found\n", false)?
+        trace.error = "action_not_found"
+        respond(client, mut trace, "404 Not Found", plain, "Action not found\n", false)?
         return
     }
+    trace.action = name.clone()
     let body = std.bytes.Bytes.new()
     let available = std.num.min(length, request.body.len())
     body.push_bytes(std.bytes.of_str(request.body).view_of()[0..available])
     while body.len() < length {
         if receive_before(client, mut body, length - body.len(), deadline)? == 0 {
-            respond(client, "400 Bad Request", plain, "Incomplete form\n", false)?
+            trace.error = "incomplete_action_form"
+            respond(client, mut trace, "400 Bad Request", plain, "Incomplete form\n", false)?
             return
         }
     }
-    send_action(client, root, name, executable, body.view_of(), request.headers, proxy_key, runtime, false, false)?
+    send_action(client, mut trace, root, name, executable, body.view_of(), request.headers, proxy_key, runtime, false, false)?
 }
 
 fn verified_actor(headers: str, proxy_key: str) -> Option<str> {
@@ -267,8 +274,9 @@ fn action_status(code: u64) -> str {
     }
 }
 
-fn send_action(client: std.os.Fd, root: str, name: str, executable: str, body: [u8], headers: str, proxy_key: str, runtime: ActionRuntime, query: bool, head: bool, captures: Vec<PathValue> = []) needs { std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+fn send_action(client: std.os.Fd, mut trace: RequestLog, root: str, name: str, executable: str, body: [u8], headers: str, proxy_key: str, runtime: ActionRuntime, query: bool, head: bool, captures: Vec<PathValue> = []) needs { std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
     let plain = "text/plain; charset=utf-8"
+    trace.action = name.clone()
     let schema = action_spec_path(std.path.join(root, ".type-o-actions"), name)
     let input = std.bytes.Bytes.new()
     let structured = false
@@ -277,7 +285,8 @@ fn send_action(client: std.os.Fd, root: str, name: str, executable: str, body: [
     if std.sys.Fs.exists(schema)? {
         let spec = try { read_action_spec(schema)? } catch {
             BuildError { .. } => {
-                respond(client, "500 Internal Server Error", plain, "Invalid compiled action declaration\n", head)?
+                trace.error = "action_metadata"
+                respond(client, mut trace, "500 Internal Server Error", plain, "Invalid compiled action declaration\n", head)?
                 return
             },
             _ => ?
@@ -288,30 +297,37 @@ fn send_action(client: std.os.Fd, root: str, name: str, executable: str, body: [
         let actor = ""
         if spec.authenticated {
             let .Some(identity) = verified_actor(headers, proxy_key) else {
-                respond(client, "401 Unauthorized", plain, "Sign in through the configured identity proxy.\n", head)?
+                trace.error = "action_unauthorized"
+                respond(client, mut trace, "401 Unauthorized", plain, "Sign in through the configured identity proxy.\n", head)?
                 return
             }
             actor = identity
         }
         let json = try { typed_form(form_text(body)?, spec, query, captures)? } catch {
             FormIssue { field, message } => {
+                trace.error = "action_input"
                 if live_request(headers) {
                     let issue = std.json.encode(FormIssue { field: field.clone(), message: message.clone() })
-                    respond(client, "422 Unprocessable Content", "application/json", issue, head)?
+                    respond(client, mut trace, "422 Unprocessable Content", "application/json", issue, head)?
                 } else {
-                    respond(client, "422 Unprocessable Content", plain, "$field: $message\n", head)?
+                    respond(client, mut trace, "422 Unprocessable Content", plain, "$field: $message\n", head)?
                 }
                 return
             },
             std.Malformed { .. } => {
-                respond(client, "400 Bad Request", plain, "Invalid form encoding\n", head)?
+                trace.error = "invalid_action_encoding"
+                respond(client, mut trace, "400 Bad Request", plain, "Invalid form encoding\n", head)?
                 return
             }
         }
         let payload = "{"
-        if fragments { payload.push("\"live\":true") }
+        if spec.trace { payload.push("\"request_id\":${std.json.encode(trace.request_id.clone())}") }
+        if fragments {
+            if payload.len() > 1 { payload.push(",") }
+            payload.push("\"live\":true")
+        }
         if spec.live_queries && query {
-            if fragments { payload.push(",") }
+            if payload.len() > 1 { payload.push(",") }
             payload.push("\"read\":true")
         }
         if !actor.is_empty() {
@@ -328,79 +344,97 @@ fn send_action(client: std.os.Fd, root: str, name: str, executable: str, body: [
         input.push_bytes(body)
     }
 
+    trace.execution = execution.clone()
     let output = try {
+        let started = std.perf.now_ns()
+        defer { trace.action_ms = .Some((std.perf.now_ns() - started) / 1000000) }
         let program = std.sys.Fs.resolve(executable)?
         dispatch_action(runtime, execution, name, program, std.path.parent(root) ?? ".", input.view_of())?
     } catch {
         std.sys.IoError { kind: .TimedOut, .. } => {
-            respond(client, "504 Gateway Timeout", plain, "Action timed out\n", head)?
+            trace.error = "action_timeout"
+            respond(client, mut trace, "504 Gateway Timeout", plain, "Action timed out\n", head)?
             return
         },
-        std.sys.IoError { path: error_path, kind } => {
-            std.sys.Stdio.eprintln("Action $name: $kind $error_path")
-            respond(client, "500 Internal Server Error", plain, "Action failed\n", head)?
+        std.sys.IoError { kind, .. } => {
+            trace.io_kind = "$kind"
+            trace.error = if execution == "worker" && kind is .Invalid { "worker_protocol" } else { "action_io" }
+            respond(client, mut trace, "500 Internal Server Error", plain, "Action failed\n", head)?
             return
         }
     }
     if output.timed_out {
-        respond(client, "504 Gateway Timeout", plain, "Action timed out\n", head)?
+        trace.error = "action_timeout"
+        respond(client, mut trace, "504 Gateway Timeout", plain, "Action timed out\n", head)?
         return
     }
     if output.status is .Code(0) {
         let html = try { form_text(output.stdout)? } catch {
             std.Malformed { .. } => {
-                respond(client, "500 Internal Server Error", plain, "Invalid action response\n", head)?
+                trace.error = "action_response"
+                respond(client, mut trace, "500 Internal Server Error", plain, "Invalid action response\n", head)?
                 return
             }
         }
         if structured {
             let page = try { std.json.decode<ActionResponse>(html)? } catch {
                 std.json.Bad { .. } => {
-                    respond(client, "500 Internal Server Error", plain, "Invalid action response\n", head)?
+                    trace.error = "action_response"
+                    respond(client, mut trace, "500 Internal Server Error", plain, "Invalid action response\n", head)?
                     return
                 }
             }
             if page.status == 204 && fragments {
-                std.sys.Net.send(client, "HTTP/1.1 204 No Content\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n")?
+                respond(client, mut trace, "204 No Content", plain, "", head)?
                 return
             }
             let status = action_status(page.status)
             if status.is_empty() {
-                respond(client, "500 Internal Server Error", plain, "Unsupported action response status\n", head)?
+                trace.error = "action_status"
+                respond(client, mut trace, "500 Internal Server Error", plain, "Unsupported action response status\n", head)?
                 return
             }
+            if page.status == 422 { trace.error = "action_validation" }
             if page.status == 422 && live_request(headers) && page.issue is .Some(issue) {
-                respond(client, status, "application/json", std.json.encode(issue), head)?
+                respond(client, mut trace, status, "application/json", std.json.encode(issue), head)?
                 return
             }
             if fragments && !page.patches.is_empty() {
                 if !valid_patches(page.patches) {
-                    respond(client, "500 Internal Server Error", plain, "Invalid live patches\n", head)?
+                    trace.error = "action_patches"
+                    respond(client, mut trace, "500 Internal Server Error", plain, "Invalid live patches\n", head)?
                     return
                 }
                 let patches = std.json.encode(LivePatches { patches: page.patches.clone(), reset: page.reset })
-                respond(client, status, "application/vnd.type-o.patches+json", patches, head)?
+                respond(client, mut trace, status, "application/vnd.type-o.patches+json", patches, head)?
             } else if page.html.is_empty() {
-                respond(client, "500 Internal Server Error", plain, "Missing action page\n", head)?
+                trace.error = "action_missing_page"
+                respond(client, mut trace, "500 Internal Server Error", plain, "Missing action page\n", head)?
             } else {
-                respond(client, status, "text/html; charset=utf-8", live_markup(page.html, "/"), head)?
+                respond(client, mut trace, status, "text/html; charset=utf-8", live_markup(page.html, "/"), head)?
             }
         } else {
-            respond(client, "200 OK", "text/html; charset=utf-8", live_markup(html, "/"), head)?
+            respond(client, mut trace, "200 OK", "text/html; charset=utf-8", live_markup(html, "/"), head)?
         }
     } else {
-        std.sys.Stdio.eprintln("Action $name: ${output.stderr}")
-        respond(client, "500 Internal Server Error", plain, "Action failed\n", head)?
+        trace.error = "action_exit"
+        match output.status {
+            .Code { code } => { trace.exit_code = .Some(code) },
+            .Signal { number } => { trace.signal = .Some(number) },
+            .Unknown => {},
+        }
+        respond(client, mut trace, "500 Internal Server Error", plain, "Action failed\n", head)?
     }
 }
 
-fn serve_action_page(client: std.os.Fd, root: str, request: HttpRequest, proxy_key: str, runtime: ActionRuntime, head: bool) -> bool needs { std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+fn serve_action_page(client: std.os.Fd, mut trace: RequestLog, root: str, request: HttpRequest, proxy_key: str, runtime: ActionRuntime, head: bool) -> bool needs { std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
     let directory = std.path.join(root, ".type-o-actions")
     let index = std.path.join(directory, ".routes.json")
     if !std.sys.Fs.exists(index)? { return false }
     let pages = try { std.json.decode<Vec<ActionPage>>(std.sys.Fs.read_text(index)?)? } catch {
         std.Malformed { .. } | std.json.Bad { .. } => {
-            respond(client, "500 Internal Server Error", "text/plain; charset=utf-8", "Invalid route index\n", head)?
+            trace.error = "route_index"
+            respond(client, mut trace, "500 Internal Server Error", "text/plain; charset=utf-8", "Invalid route index\n", head)?
             return true
         },
         _ => ?
@@ -409,6 +443,7 @@ fn serve_action_page(client: std.os.Fd, root: str, request: HttpRequest, proxy_k
     let start = target.find("?") ?? target.len()
     let path = target[0..start]
     let best = ""
+    let route = ""
     let specificity = 0u64
     let captures: Vec<PathValue> = []
     for page in pages {
@@ -418,14 +453,16 @@ fn serve_action_page(client: std.os.Fd, root: str, request: HttpRequest, proxy_k
         }
         if matched is .Some(values) {
             best = page.action.clone()
+            route = page.path.clone()
             specificity = page.literals
             captures = values
         }
     }
     if !best.is_empty() {
+        trace.route = route
         let executable = std.path.join(directory, action_filename(best))
         let query = if start == target.len() { "" } else { target[start + 1..target.len()].clone() }
-        send_action(client, root, best, executable, std.bytes.of_str(query).view_of(), request.headers, proxy_key, runtime, true, head, captures)?
+        send_action(client, mut trace, root, best, executable, std.bytes.of_str(query).view_of(), request.headers, proxy_key, runtime, true, head, captures)?
         return true
     }
     false

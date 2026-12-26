@@ -67,11 +67,17 @@ fn content_type(path: str) -> str {
     "application/octet-stream"
 }
 
-fn respond(client: std.os.Fd, status: str, media: str, body: [u8], head: bool, cache: str = "no-store") needs { std.sys.Net } fails { std.sys.IoError } {
-    let allow = if status == "405 Method Not Allowed" { "Allow: GET, HEAD\r\n" } else { "" }
-    let header = "HTTP/1.1 $status\r\nContent-Type: $media\r\nContent-Length: ${body.len()}\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\nCache-Control: $cache\r\n${allow}\r\n"
+fn respond(client: std.os.Fd, mut trace: RequestLog, status: str, media: str, body: [u8], head: bool, cache: str = "no-store", location: str = "") needs { std.sys.Net } fails { std.sys.IoError } {
+    let code = request_status(status)
+    let metadata = if code == 204 { "" } else {
+        "Content-Type: $media\r\nContent-Length: ${body.len()}\r\n"
+    }
+    let allow = if code == 405 { "Allow: GET, HEAD\r\n" } else { "" }
+    let redirect = if location.is_empty() { "" } else { "Location: $location\r\n" }
+    let header = "HTTP/1.1 $status\r\nX-Request-Id: ${trace.request_id}\r\n${metadata}Connection: close\r\nX-Content-Type-Options: nosniff\r\nCache-Control: $cache\r\n$allow${redirect}\r\n"
     std.sys.Net.send(client, header)?
-    if !head { std.sys.Net.send(client, body)? }
+    trace.status = code
+    if !head && code != 204 && body.len > 0 { std.sys.Net.send(client, body)? }
 }
 
 fn parse_request(request: str) -> Option<(str, str)> {
@@ -88,7 +94,8 @@ const HTTP_QUEUE: u64 = 24
 
 struct Connection {
     client: std.os.Fd,
-    deadline: u64,
+    started: u64,
+    request_id: str,
 }
 
 struct BuildState {
@@ -103,6 +110,7 @@ struct Server {
     proxy_key: str,
     build: std.sync.Mutex<BuildState>,
     actions: ActionRuntime,
+    logs: std.sync.Mutex<()>,
 }
 
 fn begin_request(server: Server) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
@@ -170,45 +178,47 @@ fn directory_redirect(target: str) -> Option<str> {
     .Some("${path}/${target[query..target.len()]}")
 }
 
-fn serve_client(client: std.os.Fd, deadline: u64, server: Server) needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+fn serve_client(client: std.os.Fd, mut trace: RequestLog, deadline: u64, server: Server) needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
     let plain = "text/plain; charset=utf-8"
     let .Some(request) = read_request(client, deadline)? else {
-        respond(client, "400 Bad Request", plain, "Bad request\n", false)?
+        trace.error = "invalid_request"
+        respond(client, mut trace, "400 Bad Request", plain, "Bad request\n", false)?
         return
     }
     let head = request.method == "HEAD"
-    if !head && request.method != "GET" && request.method != "POST" {
-        respond(client, "405 Method Not Allowed", plain, "Method not allowed\n", false)?
+    let supported = head || request.method == "GET" || request.method == "POST"
+    trace.method = if supported { request.method.clone() } else { "OTHER" }
+    if !supported {
+        trace.error = "unsupported_method"
+        respond(client, mut trace, "405 Method Not Allowed", plain, "Method not allowed\n", false)?
         return
     }
     let path = try { request_path(request.target)? } catch {
         std.Malformed { .. } => {
-            respond(client, "400 Bad Request", plain, "Bad request\n", head)?
+            trace.error = "invalid_path"
+            respond(client, mut trace, "400 Bad Request", plain, "Bad request\n", head)?
             return
         }
-    }
-    if server.production {
-        let logged = request.target.find("?") ?? request.target.len()
-        let url = request.target[0..logged]
-        std.sys.Stdio.eprintln("HTTP ${std.json.encode(request.method)} ${std.json.encode(url.clone())}")
     }
     begin_request(server)
     defer end_request(server)
     let root = server.root
     if request.method == "POST" {
         if path.starts_with(ACTION_PREFIX) {
-            serve_action(client, request, root, server.origin, path, deadline, server.proxy_key, server.actions)?
+            serve_action(client, mut trace, request, root, server.origin, path, deadline, server.proxy_key, server.actions)?
         } else {
-            respond(client, "405 Method Not Allowed", plain, "Method not allowed\n", false)?
+            trace.error = "unsupported_method"
+            respond(client, mut trace, "405 Method Not Allowed", plain, "Method not allowed\n", false)?
         }
         return
     }
-    if serve_action_page(client, root, request, server.proxy_key, server.actions, head)? { return }
+    if serve_action_page(client, mut trace, root, request, server.proxy_key, server.actions, head)? { return }
     if static_file(root, path)? is .Some(resource) {
+        trace.route = "static"
         let redirect = directory_redirect(request.target)
         if resource.directory_index && !path.ends_with("/") && redirect.is_some() {
             let location = redirect ?? "/"
-            std.sys.Net.send(client, "HTTP/1.1 308 Permanent Redirect\r\nLocation: $location\r\nCache-Control: no-store\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")?
+            respond(client, mut trace, "308 Permanent Redirect", plain, "", head, "no-store", location)?
             return
         }
         let cache = if path.starts_with("/_assets/") && path != "/_assets/manifest.json" {
@@ -216,44 +226,53 @@ fn serve_client(client: std.os.Fd, deadline: u64, server: Server) needs { std.sy
         } else {
             "no-store"
         }
-        respond(client, "200 OK", content_type(resource.file), std.sys.Fs.read(resource.file)?, head, cache)?
+        respond(client, mut trace, "200 OK", content_type(resource.file), std.sys.Fs.read(resource.file)?, head, cache)?
     } else if static_file(root, "/404.html")? is .Some(resource) {
-        respond(client, "404 Not Found", content_type(resource.file), std.sys.Fs.read(resource.file)?, head)?
+        trace.error = "not_found"
+        respond(client, mut trace, "404 Not Found", content_type(resource.file), std.sys.Fs.read(resource.file)?, head)?
     } else {
-        respond(client, "404 Not Found", plain, "Not found\n", head)?
+        trace.error = "not_found"
+        respond(client, mut trace, "404 Not Found", plain, "Not found\n", head)?
     }
 }
 
-fn connection_worker(queue: std.sync.Channel<Connection>, server: Server) needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+fn connection_worker(queue: std.sync.Channel<Connection>, server: Server) needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
     while true {
         let connection = queue.recv() ?? return
-        let client = move connection.client
+        let Connection { client, started, request_id } = move connection
         defer std.sys.Net.close_quiet(move client)
-        try { serve_client(client, connection.deadline, server)? } catch {
-            std.sys.IoError { kind: .TimedOut, .. } => {
-                try { respond(client, "408 Request Timeout", "text/plain; charset=utf-8", "Request timed out\n", false)? } catch {
-                    std.sys.IoError { .. } => std.sys.Stdio.eprintln("HTTP client disconnected after timeout")
+        let trace = RequestLog { request_id }
+        try { serve_client(client, mut trace, started + REQUEST_BUDGET_NS, server)? } catch {
+            std.sys.IoError { kind, .. } => {
+                trace.io_kind = "$kind"
+                trace.error = if kind is .TimedOut { "request_timeout" } else { "request_io" }
+                if trace.status == 0 && kind is .TimedOut {
+                    try { respond(client, mut trace, "408 Request Timeout", "text/plain; charset=utf-8", "Request timed out\n", false)? } catch {
+                        std.sys.IoError { .. } => {}
+                    }
                 }
-            },
-            std.sys.IoError { kind, path } => std.sys.Stdio.eprintln("HTTP request: $kind $path")
+            }
         }
+        server.logs.with { _ => log_request(mut trace, started, server.production) }
     }
 }
 
-fn accept_connections(listener: std.os.Fd, queue: std.sync.Channel<Connection>) needs { std.sys.Net } fails { std.sys.IoError } {
+fn accept_connections(listener: std.os.Fd, queue: std.sync.Channel<Connection>, prefix: str) needs { std.sys.Net } fails { std.sys.IoError } {
+    let sequence = 0u64
     while true {
         let client = std.sys.Net.accept(listener)?
-        let connection = Connection { client: move client, deadline: std.perf.now_ns() + REQUEST_BUDGET_NS }
+        sequence = sequence + 1
+        let connection = Connection { client: move client, started: std.perf.now_ns(), request_id: "$prefix-$sequence" }
         let sent = queue.send(move connection)
         match move sent {
             .Ok(_) => {},
             .Err(.Full { item }) => {
-                let Connection { client, deadline: _ } = move item
+                let Connection { client, started: _, request_id: _ } = move item
                 std.sys.Net.close_quiet(move client)
                 return
             },
             .Err(.Closed { item }) => {
-                let Connection { client, deadline: _ } = move item
+                let Connection { client, started: _, request_id: _ } = move item
                 std.sys.Net.close_quiet(move client)
                 return
             },
@@ -261,7 +280,7 @@ fn accept_connections(listener: std.os.Fd, queue: std.sync.Channel<Connection>) 
     }
 }
 
-fn preview(site: str, port: u16, move dev: DevState, production: bool = false) needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, std.tasks.Tasks } fails { BuildError, std.sys.IoError, std.Malformed } {
+fn preview(site: str, port: u16, move dev: DevState, production: bool = false) needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys.Random, std.sys.Clock, std.tasks.Tasks } fails { BuildError, std.sys.IoError, std.Malformed } {
     let dist = std.path.join(site, "dist")
     if !std.sys.Fs.exists(dist)? || std.sys.Fs.stat(dist)?.kind != std.sys.FileKind.Dir {
         fail BuildError { path: dist.clone(), message: "Run the build command before previewing" }
@@ -272,6 +291,7 @@ fn preview(site: str, port: u16, move dev: DevState, production: bool = false) n
     }
     let proxy_key = if production { std.sys.Env.var("TYPE_O_AUTH_KEY") ?? "" } else { "" }
     let configured_origin = if production { origin_from(std.sys.Fs.read_text(config)?.trim(), config)? } else { "" }
+    let prefix = request_id_prefix()?
     let addr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001u32 }, port }
     let listener = std.sys.Net.listen(addr, std.sys.ListenOptions {})?
     defer std.sys.Net.close_quiet(move listener)
@@ -287,12 +307,14 @@ fn preview(site: str, port: u16, move dev: DevState, production: bool = false) n
         root: dist.clone(), origin, production, proxy_key,
         build: std.sync.Mutex.new(BuildState { dev: move dev, active: 0 }),
         actions: action_runtime(),
+        logs: std.sync.Mutex.new(()),
     }
     let queue = std.sync.Channel.new<Connection>(HTTP_QUEUE)
     defer std.sync.Channel.close_drain(move queue) { move pending => std.sys.Net.close_quiet(move pending.client) }
     defer {
-        let Server { root: _, origin: _, production: _, proxy_key: _, build, actions } = move server
+        let Server { root: _, origin: _, production: _, proxy_key: _, build, actions, logs } = move server
         let _ = std.sync.Mutex.into_inner(move build)
+        let _ = std.sync.Mutex.into_inner(move logs)
         close_action_runtime(move actions)
     }
     scope {
@@ -300,7 +322,7 @@ fn preview(site: str, port: u16, move dev: DevState, production: bool = false) n
         for index in 0..HTTP_WORKERS {
             workers.push(fork { connection_worker(queue, server) })
         }
-        let result: Result<(), std.sys.IoError> = try { accept_connections(listener, queue)?; .Ok(()) } catch {
+        let result: Result<(), std.sys.IoError> = try { accept_connections(listener, queue, prefix)?; .Ok(()) } catch {
             error => .Err(error)
         }
         std.sync.Channel.close(queue)
