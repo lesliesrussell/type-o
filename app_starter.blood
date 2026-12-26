@@ -86,6 +86,7 @@ pub struct Input {
     @type_o_forms.Fields(context) read: bool = false,
     @type_o_forms.Fields(required, max_bytes: 560, binding: "composer") note: str = "",
     @type_o_forms.Fields(max_bytes: 19) after: u64 = 0,
+    @type_o_forms.Fields(query, max_bytes: 240) q: str = "",
     @type_o_forms.Fields(query, max_bytes: 19) before: u64 = 0,
     @type_o_forms.Fields(query, max_bytes: 19) since: u64 = std.u64.MAX,
     @type_o_forms.Fields(context) actor: str = "",
@@ -122,12 +123,18 @@ fn read_rows(db: type_o_sqlite.Connection, input: Input, owner: type_o_sqlite.Va
         return type_o_sqlite.query(db, "SELECT id, note FROM notes WHERE owner = ? AND id = ?",
             [owner.clone(), .Integer { value: input.id.to_i64() }])?
     }
-    if input.live && input.read && input.since != std.u64.MAX {
+    if input.live && input.read && input.q.trim().is_empty() && input.since != std.u64.MAX {
         if input.since > max_id { return [] }
         return type_o_sqlite.query(db, "SELECT id, note FROM (SELECT id, note FROM notes WHERE owner = ? AND id > ? ORDER BY id LIMIT ?) ORDER BY id DESC",
             [owner.clone(), .Integer { value: input.since.to_i64() }, .Integer { value: PAGE_SIZE.to_i64() }])?
     }
     let limit = type_o_sqlite.Value.Integer { value: (PAGE_SIZE + 1).to_i64() }
+    let search = input.q.trim()
+    if input.read && !search.is_empty() {
+        let before = if input.before <= max_id { input.before.to_i64() } else { 0 }
+        return type_o_sqlite.query(db, "SELECT id, note FROM notes WHERE owner = ? AND instr(lower(note), lower(?)) > 0 AND (? = 0 OR id < ?) ORDER BY id DESC LIMIT ?",
+            [owner.clone(), .Text { value: search }, .Integer { value: before }, .Integer { value: before }, limit])?
+    }
     if input.read && input.before > 0 && input.before <= max_id {
         return type_o_sqlite.query(db, "SELECT id, note FROM notes WHERE owner = ? AND id < ? ORDER BY id DESC LIMIT ?",
             [owner.clone(), .Integer { value: input.before.to_i64() }, limit])?
@@ -167,7 +174,7 @@ fn query(db: type_o_sqlite.Connection, input: Input) -> Vec<Note> needs { type_o
 }
 
 fn escape(text: str) -> str {
-    text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
 }
 
 fn note_row(note: Note) -> str {
@@ -196,6 +203,27 @@ fn older_link(notes: Vec<Note>) -> str {
     "<p id=\"notes-more\"><a id=\"notes-older\" data-live-get href=\"/?before=$before\">Load older notes</a></p>"
 }
 
+fn search_form(search: str) -> str {
+    let value = escape(search)
+    "<form action=\"/\" method=\"get\"><label for=\"search-notes\">Search notes</label><input type=\"search\" id=\"search-notes\" name=\"q\" value=\"$value\" maxlength=\"240\"><button>Search</button></form>"
+}
+
+fn search_page(notes: Vec<Note>, search: str) -> Page {
+    let html = "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Search notes · Notebook</title><link rel=\"stylesheet\" href=\"/site.css\"><main><p><a href=\"/\">Back to Notebook</a></p><h1>Search notes</h1>${search_form(search)}<h2>Matching notes</h2>"
+    if notes.is_empty() {
+        html.push("<p>No matching notes.</p>")
+    } else {
+        html.push("<ul>${note_rows(notes, PAGE_SIZE)}</ul>")
+    }
+    if notes.len() > PAGE_SIZE {
+        let before = notes[PAGE_SIZE - 1].id
+        let value = escape(search)
+        html.push("<form action=\"/\" method=\"get\"><input type=\"hidden\" name=\"q\" value=\"$value\"><button name=\"before\" value=\"$before\">Older matches</button></form>")
+    }
+    html.push("</main></html>")
+    Page { html }
+}
+
 fn notebook(notes: Vec<Note>, archive: bool) -> str fails { std.json.Bad, std.NotFound } {
     let html = r#"<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -203,6 +231,7 @@ fn notebook(notes: Vec<Note>, archive: bool) -> str fails { std.json.Bad, std.No
 "#
     let sync = if archive { "" } else { " data-live-channel=\"notebook\" data-live-interval=\"15000\"" }
     html.push("<main id=\"notebook\" data-live-region$sync><h1>Notebook</h1><p data-live-status role=\"status\"></p>")
+    html.push(search_form(""))
     if archive {
         html.push("<p><a href=\"/\">Newest notes</a></p>")
     } else {
@@ -234,6 +263,8 @@ fn handle(db: type_o_sqlite.Connection, input: Input) -> Page needs { type_o_sql
     let notes = query(db, input)?
     let page = if input.id != std.u64.MAX {
         note_page(notes)
+    } else if input.read && !input.q.trim().is_empty() {
+        search_page(notes, input.q.trim())
     } else if input.live && input.read && input.since != std.u64.MAX && notes.is_empty() {
         Page { status: 204 }
     } else if input.live && input.read && input.before > 0 && input.since == std.u64.MAX {

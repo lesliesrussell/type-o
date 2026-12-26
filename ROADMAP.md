@@ -39,7 +39,7 @@ need browser behavior opt into one framework-provided loader.
 
 ## Where to pick up
 
-Make production routine. Verify deploy, restart, and rollback next.
+Production workflow milestones verified. Continue with Blood-authored browser features.
 
 - [x] Provide a reusable Blood SQLite API with bound parameters,
   transactions, and persistent connections. Notebook keeps one connection
@@ -54,6 +54,9 @@ Make production routine. Verify deploy, restart, and rollback next.
   failed builds and migrations, database backup, and restore with Notebook.
 
 ## Expand browser capabilities
+
+- [x] Add script-free Notebook search with a typed GET query, per-account
+  matching, and native cursor pagination.
 
 - [ ] Define reusable Blood Wasm bindings for text input, events, and lists.
 - [ ] Demonstrate a text-driven interaction that runs locally in the browser

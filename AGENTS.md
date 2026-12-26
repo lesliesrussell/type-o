@@ -4,12 +4,12 @@ Run `blood check` and `blood test` after edits (both auto-sync disk).
 
 ## Language requirement
 
-The framework-provided browser loader is the only JavaScript permitted in
-type-o and its generated sites. Pages explicitly opt in to the loader to
-instantiate Blood WebAssembly islands or enhance native Blood forms. The loader
-handles browser events, form transport, and DOM updates. Write application
-logic and the framework’s server and build logic in Blood. Tooling, tests,
-and pages that omit the loader must remain JavaScript-free.
+App authors must be able to build and use type-o features without writing
+JavaScript. Framework-generated JavaScript is allowed in generated sites.
+The framework browser runtime can instantiate Blood WebAssembly islands,
+handle events, and enhance native HTML forms. Write application logic and
+the framework's server and build logic in Blood. Keep tooling and tests
+JavaScript-free, and retain native HTML fallbacks where they fit.
 
 ## Project documentation
 
