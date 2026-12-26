@@ -79,6 +79,8 @@ Production workflow milestones verified. Continue with Blood-authored browser fe
 - [x] Verify per-account access and conflicting edits in separate Chromium
   sessions through Caddy and Authelia. Checked viewer permissions, live
   project refresh, and attribution of the winning edit.
+- [x] Redirect successful native tracker writes to the issue URL with 303.
+  Validation errors and stale edits keep their error statuses.
 - [ ] Put the tracker on a shared host using the public release workflow.
   The first release and restart were exercised on loopback.
 

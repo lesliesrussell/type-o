@@ -127,6 +127,7 @@ struct Patch {
 @derive(std.Json)
 struct Page {
     status: u64 = 200,
+    location: str = "",
     html: str = "",
     patches: Vec<Patch> = [],
 }
@@ -169,7 +170,7 @@ fn dashboard(db: type_o_sqlite.Connection, actor: str) -> Page needs { type_o_sq
     Page { html: document("Your projects", body) }
 }
 
-fn project_page(db: type_o_sqlite.Connection, project: i64, name: str, editor: bool, q: str, live: bool, created: bool) -> Page needs { type_o_sqlite.Native } fails { type_o_sqlite.Error } {
+fn project_page(db: type_o_sqlite.Connection, project: i64, name: str, editor: bool, q: str, live: bool) -> Page needs { type_o_sqlite.Native } fails { type_o_sqlite.Error } {
     let rows = type_o_sqlite.query(db, "SELECT id, title, status FROM issues WHERE project_id = $$1 AND $SEARCH_FUNCTION(lower(title), lower($$2)) > 0 ORDER BY id DESC LIMIT 50", [number(project), text(q)])?
     let list = "<section id=\"tracker-list\"><h2>Issues</h2>"
     if rows.is_empty() {
@@ -193,12 +194,15 @@ fn project_page(db: type_o_sqlite.Connection, project: i64, name: str, editor: b
     if q.is_empty() {
         body.push("<a href=\"/projects/$project/\" data-live-refresh hidden>Refresh issues</a>")
     }
-    if created { body.push("<p role=\"status\">Issue created.</p>") }
     if editor {
         body.push("<form action=\"/_actions/tracker\" method=\"post\"><input type=\"hidden\" name=\"board\" value=\"$project\"><label for=\"new-title\">New issue title</label><input id=\"new-title\" name=\"title\" maxlength=\"240\" required><button>Create issue</button></form>")
     }
     body.push("$list</main>")
-    Page { status: if created { 201 } else { 200 }, html: document(name, body, q.is_empty()) }
+    Page { html: document(name, body, q.is_empty()) }
+}
+
+fn issue_redirect(project: i64, issue: i64) -> Page {
+    Page { status: 303, location: "/projects/$project/issues/$issue/" }
 }
 
 fn issue_page(db: type_o_sqlite.Connection, model: Issue, editor: bool, status: u64) -> Page needs { type_o_sqlite.Native } fails { type_o_sqlite.Error } {
@@ -246,8 +250,9 @@ fn scoped(db: type_o_sqlite.Connection, input: Input) -> Page needs { type_o_sql
         if !input.read {
             let created = type_o_sqlite.insert_model(db, "issues", Issue { project_id: project, title: title.clone() })?
             type_o_sqlite.execute(db, "INSERT INTO activity(issue_id, actor, event) VALUES ($$1, $$2, 'created')", [number(created.id), text(input.actor)])?
+            return issue_redirect(project, created.id)
         }
-        return project_page(db, project, name, editor, input.q.trim(), input.live && input.read, !input.read)?
+        return project_page(db, project, name, editor, input.q.trim(), input.live)?
     }
     let scope = type_o_sqlite.ModelFilter { column: "project_id", value: number(project) }
     let .Some(current) = type_o_sqlite.find_model(db, "issues", Issue {}, issue, [scope.clone()])? else {
@@ -269,7 +274,7 @@ fn scoped(db: type_o_sqlite.Connection, input: Input) -> Page needs { type_o_sql
         return issue_page(db, latest, editor, 409)?
     }
     type_o_sqlite.execute(db, "INSERT INTO activity(issue_id, actor, event) VALUES ($$1, $$2, 'edited')", [number(issue), text(input.actor)])?
-    issue_page(db, saved, editor, 200)?
+    issue_redirect(project, saved.id)
 }
 
 fn handle(db: type_o_sqlite.Connection, input: Input) -> Page needs { type_o_sqlite.Native } fails { type_o_sqlite.Error } {

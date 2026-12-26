@@ -116,12 +116,14 @@ https://{AUTH_HOST}:{https_port} {{
 """)
 
 
-def request(directory, origin, path, *, jar=None, headers=(), data=None):
+def request(directory, origin, path, *, jar=None, headers=(), data=None, follow=False):
     authority = origin.split("://", 1)[1]
     command = [
         "curl", "--silent", "--show-error", "--max-time", "10", "--noproxy", "*",
         "--resolve", f"{authority}:127.0.0.1", "--write-out", "\n%{http_code}",
     ]
+    if follow:
+        command.extend(["--location", "--max-redirs", "1"])
     if origin.startswith("https:"):
         command.extend(["--cacert", str(directory / "data/caddy/pki/authorities/local/root.crt")])
     if jar:
@@ -228,9 +230,9 @@ def check_tracker(send):
     assert send("bob", "/projects/2/", {"board": 2, "title": "Forbidden"})[0] == 404
 
     status, body = send("alice", "/projects/1/", {"board": 1, "title": "Keyboard issue"})
-    assert status == 201 and "Keyboard issue" in body
+    assert status == 200 and "Keyboard issue" in body and "alice created this issue" in body
     status, body = send("alice", "/projects/2/", {"board": 2, "title": "Private issue"})
-    assert status == 201 and "Private issue" in body
+    assert status == 200 and "Private issue" in body and "alice created this issue" in body
     route = "/projects/1/issues/1/"
     for user in ("alice", "bob"):
         status, body = send(user, route)
@@ -274,7 +276,7 @@ def check_tracker_sessions(directory, app_origin, auth_origin, users):
             path = "/_actions/tracker"
             headers.extend((("Content-Type", "application/x-www-form-urlencoded"), ("Origin", app_origin)))
         return request(directory, app_origin, path, jar=jars[user], headers=headers,
-                       data=urlencode(fields) if fields is not None else None)
+                       data=urlencode(fields) if fields is not None else None, follow=fields is not None)
 
     check_tracker(send)
 
@@ -303,8 +305,17 @@ def check_tracker_browser(chromium, app_origin, auth_origin, users):
             alice, bob, viewer = (sign_in(name) for name in ("alice", "bob", "viewer"))
             title = "Browser revision check"
             alice.get_by_label("New issue title").fill(title)
-            alice.get_by_role("button", name="Create issue").click()
-            alice.get_by_role("link", name=title).click()
+            def action_post(response):
+                return response.request.method == "POST" and response.url.endswith("/_actions/tracker")
+
+            with alice.expect_response(action_post) as pending:
+                alice.get_by_role("button", name="Create issue").click()
+            created = pending.value
+            assert created.status == 303
+            expect(alice).to_have_url(app_origin + created.headers["location"])
+            alice.reload()
+            expect(alice.get_by_role("heading", name=title)).to_be_visible()
+            expect(alice.get_by_text("alice created this issue")).to_have_count(1)
             # Bob's project page was already open when Alice created the issue.
             expect(bob.get_by_role("link", name=title)).to_be_visible(timeout=15000)
             bob.get_by_role("link", name=title).click()
@@ -314,12 +325,15 @@ def check_tracker_browser(chromium, app_origin, auth_origin, users):
 
             alice.get_by_label("Issue title").fill("Saved in Alice's session")
             alice.get_by_label("Status", exact=True).select_option("closed")
-            alice.get_by_role("button", name="Save issue").click()
-            expect(alice.get_by_text("alice edited this issue")).to_be_visible()
+            with alice.expect_response(action_post) as pending:
+                alice.get_by_role("button", name="Save issue").click()
+            assert pending.value.status == 303
+            expect(alice).to_have_url(app_origin + pending.value.headers["location"])
+            alice.reload()
+            expect(alice.get_by_text("alice edited this issue")).to_have_count(1)
 
             bob.get_by_label("Issue title").fill("Bob's stale draft")
-            with bob.expect_response(lambda response: response.request.method == "POST"
-                                     and response.url.endswith("/_actions/tracker")) as pending:
+            with bob.expect_response(action_post) as pending:
                 bob.get_by_role("button", name="Save issue").click()
             assert pending.value.status == 409
             expect(bob.get_by_role("alert")).to_contain_text("Someone edited this issue")

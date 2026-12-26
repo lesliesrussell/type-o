@@ -55,6 +55,7 @@ struct ActionPatch {
 @derive(std.Json)
 struct ActionResponse {
     status: u64 = 200,
+    location: str = "",
     issue: Option<FormIssue> = .None,
     html: str = "",
     patches: Vec<ActionPatch> = [],

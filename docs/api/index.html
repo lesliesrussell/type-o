@@ -89,6 +89,7 @@
         <thead><tr><th scope="col">Field</th><th scope="col">Meaning</th></tr></thead>
         <tbody>
           <tr><td><code>status</code>, <code>html</code></td><td>Status defaults to 200. Also supports 201, 400, 403, 404, 409, and 422. Live fragment requests can return 204 to preserve the page.</td></tr>
+          <tr><td><code>location</code></td><td>With status 303 on a native POST, issue a redirect to a same-origin path starting with a single <code>/</code>. The browser follows it with a GET. Use HTML or patches for enhanced live forms.</td></tr>
           <tr><td><code>issue</code></td><td>Optional validation error with <code>field</code> and <code>message</code> for live 422 responses.</td></tr>
           <tr><td><code>patches</code></td><td>Optional array of <code>id</code>, <code>mode</code>, and <code>html</code> entries. Modes are <code>replace</code>, <code>prepend</code>, and <code>append</code>.</td></tr>
           <tr><td><code>reset</code></td><td>Request a form reset after successful patches if the draft still matches the submitted fields.</td></tr>

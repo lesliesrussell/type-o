@@ -261,6 +261,15 @@ fn live_request(headers: str) -> bool {
     false
 }
 
+fn action_location(path: str) -> bool {
+    if !path.starts_with("/") || path.starts_with("//") { return false }
+    for index in 0..path.len() {
+        let byte = path.byte(index)
+        if byte <= 32u8 || byte >= 127u8 || byte == 92u8 { return false }
+    }
+    true
+}
+
 fn action_status(code: u64) -> str {
     match code {
         200 => "200 OK",
@@ -384,6 +393,15 @@ fn send_action(client: std.os.Fd, mut trace: RequestLog, root: str, name: str, e
                     return
                 }
             }
+            if page.status == 303 || !page.location.is_empty() {
+                if page.status != 303 || query || !action_location(page.location) {
+                    trace.error = "action_redirect"
+                    respond(client, mut trace, "500 Internal Server Error", plain, "Invalid action redirect\n", head)?
+                    return
+                }
+                respond(client, mut trace, "303 See Other", plain, "", head, "no-store", page.location)?
+                return
+            }
             if page.status == 204 && fragments {
                 respond(client, mut trace, "204 No Content", plain, "", head)?
                 return
@@ -482,4 +500,16 @@ test "protected actions require a proxy credential and a single verified actor" 
     assert verified_actor(headers, "").is_none()
     assert verified_actor(headers, "${key}x").is_none()
     assert verified_actor("$headers\r\nX-Type-O-Actor: bob", key).is_none()
+}
+
+
+test "action redirects accept only local absolute paths" {
+    assert action_location("/projects/1/issues/2/?updated=1#activity")
+    assert action_location("/")
+    assert !action_location("")
+    assert !action_location("https://elsewhere.test/")
+    assert !action_location("//elsewhere.test/")
+    assert !action_location("/\\elsewhere.test/")
+    assert !action_location("/projects/1/\r\nLocation: https://elsewhere.test/")
+    assert !action_location("/link with spaces")
 }
